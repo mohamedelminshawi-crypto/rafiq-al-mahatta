@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">رفيق المحطة</string>
+    <string name="notification_channel_tracking_name">متابعة الرحلة النشطة</string>
+    <string name="notification_channel_tracking_desc">يعرض حالة الرحلة أثناء متابعة اقترابك من وجهتك.</string>
+    <string name="notification_trip_title">الرحلة إلى %1$s</string>
+    <string name="notification_action_snooze">غفوة (+2 دقيقة)</string>
+    <string name="notification_action_stop">إيقاف الرحلة</string>
+    <string name="share_to_rafiq_label">رفيق المحطة — تعيين كوجهة</string>
+    <string name="open_location_in_rafiq_label">فتح في رفيق المحطة</string>
+</resources>

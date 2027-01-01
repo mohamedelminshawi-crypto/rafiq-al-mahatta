@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Rafiq Al-Mahatta</string>
+    <string name="notification_channel_tracking_name">Active Trip Tracking</string>
+    <string name="notification_channel_tracking_desc">Shows live progress while Proximity Voice Alert monitors your arrival.</string>
+    <string name="notification_trip_title">Trip to %1$s</string>
+    <string name="notification_action_snooze">Snooze (+2 min)</string>
+    <string name="notification_action_stop">Stop Trip</string>
+    <string name="share_to_rafiq_label">Set Destination in Rafiq Al-Mahatta</string>
+    <string name="open_location_in_rafiq_label">Open in Rafiq Al-Mahatta</string>
+</resources>
