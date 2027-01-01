@@ -1,7 +1,7 @@
 {
-  "versionCode": 12,
-  "versionName": "2.4.0",
-  "apkUrl": "https://raw.githubusercontent.com/mohamedelminshawi-crypto/rafiq-al-mahatta/releases/rafiq-al-mahatta-v2.4-debug.apk",
-  "changelogAr": "إصلاح خطأ إذن SMS الوهمي مع دعم شريحتين وزر فتح تطبيق الرسائل الاحتياطي • إرسال SMS تلقائياً حسب المسافة المقطوعة وفوراً عند تغيّر ساعة الوصول المتوقعة • رسالة تأكيد تلقائية فور الوصول للمكان المحدد • تحديث تلقائي مباشر من GitHub بدون إدخال أي روابط.",
-  "changelogEn": "Fixed false missing SMS permission error with Dual-SIM support and 1-tap Messages fallback • Distance-based and instant arrival-clock-shift SMS alerts • Guaranteed arrival confirmation SMS • Zero-link automatic in-app updates directly from GitHub."
+  "versionCode": 13,
+  "versionName": "2.5.0",
+  "apkUrl": "https://raw.githubusercontent.com/mohamedelminshawi-crypto/rafiq-al-mahatta/releases/rafiq-al-mahatta-v2.5-debug.apk",
+  "changelogAr": "رسائل SMS طبيعية وعشوائية بصيغة المتكلم بدون اسم التطبيق أو رموز تعبيرية لبدء الرحلة والتأخير والوصول • إرسال مباشر من داخل التطبيق عبر الشريحة الأولى افتراضيًا مع تنبيه صوتي عند تأكيد الإرسال • حفظ حالة الإشعارات لمنع التكرار عند إعادة تشغيل التطبيق • التحقق الفعلي من الوصول وتأكيد الإرسال الحقيقي من الشبكة • تبسيط شاشة التحديثات لزر التحقق المباشر فقط.",
+  "changelogEn": "Natural randomized first-person trip SMS (start, material delay, verified arrival) with zero app branding or emojis • Direct in-app SMS dispatch preferring SIM 1 with spoken voice confirmation • Restart-safe persisted deduplication state • Confirmed PendingIntent network delivery • Streamlined one-tap Updates screen."
 }
