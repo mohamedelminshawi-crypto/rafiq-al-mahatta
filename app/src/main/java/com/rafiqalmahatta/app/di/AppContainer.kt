@@ -81,6 +81,8 @@ class AppContainer(context: Context) {
     val alertAudioManager = AlertAudioManager(appContext)
     val hapticManager = HapticManager(appContext)
     val autoSmsManager = com.rafiqalmahatta.app.sms.AutoSmsManager(appContext)
+    val tripSmsStateStore: com.rafiqalmahatta.app.sms.TripSmsStateStore =
+        com.rafiqalmahatta.app.sms.SharedPreferencesTripSmsStateStore(appContext)
     val appUpdateManager = com.rafiqalmahatta.app.update.AppUpdateManager(appContext)
 
     private fun isNetworkConnected(): Boolean {

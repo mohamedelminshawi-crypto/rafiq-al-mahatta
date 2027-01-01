@@ -133,7 +133,7 @@ data class AlertPreferencesEntity(
     val smsContactName: String = "",
     val smsContactPhone: String = "",
     val smsIntervalMinutes: Int = 10,
-    val smsDistanceStepMeters: Int = 2000,
+    val smsDistanceStepMeters: Int = 0,
     val smsEtaChangeThresholdMinutes: Int = 5,
     val smsOnStatusChange: Boolean = true,
     val trafficDelayAlertsEnabled: Boolean = true,

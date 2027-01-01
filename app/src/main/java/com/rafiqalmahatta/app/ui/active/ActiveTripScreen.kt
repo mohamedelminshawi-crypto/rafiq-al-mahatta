@@ -131,12 +131,17 @@ fun ActiveTripScreen(
     var pendingContactName by remember { mutableStateOf("") }
     var pendingContactPhone by remember { mutableStateOf("") }
 
+    var askedPhoneStateOnce by remember { mutableStateOf(false) }
+
     val smsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        askedPhoneStateOnce = true
+        val smsGranted = results[Manifest.permission.SEND_SMS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
         val action = pendingSmsAction
         pendingSmsAction = null
-        if (granted) {
+        if (smsGranted) {
             when (action) {
                 "toggle_on" -> onToggleAutoSms(true)
                 "send_now" -> onSendSmsNow()
@@ -159,8 +164,12 @@ fun ActiveTripScreen(
     }
 
     val hasSmsPermission: () -> Boolean = {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        val smsOk = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        val phoneOk = askedPhoneStateOnce ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        smsOk && phoneOk
     }
+    val smsPermissionsArray = arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE)
 
     Scaffold(
         topBar = {
@@ -599,7 +608,7 @@ fun ActiveTripScreen(
                                             onToggleAutoSms(true)
                                         } else {
                                             pendingSmsAction = "toggle_on"
-                                            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                            smsPermissionLauncher.launch(smsPermissionsArray)
                                         }
                                     } else {
                                         onToggleAutoSms(false)
@@ -692,7 +701,7 @@ fun ActiveTripScreen(
                                             onSendSmsNow()
                                         } else {
                                             pendingSmsAction = "send_now"
-                                            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                            smsPermissionLauncher.launch(smsPermissionsArray)
                                         }
                                     },
                                     enabled = hasContact,
@@ -884,7 +893,7 @@ fun ActiveTripScreen(
                                 pendingContactName = name
                                 pendingContactPhone = phone
                                 pendingSmsAction = "save_and_enable"
-                                smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                smsPermissionLauncher.launch(smsPermissionsArray)
                             }
                         }
                     )

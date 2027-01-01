@@ -197,16 +197,28 @@ class TripTrackingService : LifecycleService() {
         trafficDetector = TrafficDelayDetector(
             delayThresholdMinutes = config.trafficDelayThresholdMinutes.coerceIn(2, 20)
         )
+        val destKeyLat = String.format(java.util.Locale.US, "%.4f", config.destination.latitude)
+        val destKeyLng = String.format(java.util.Locale.US, "%.4f", config.destination.longitude)
+        val tripSessionKey = if (config.isSimulatedDemo) {
+            "demo_${config.destination.id}_${tripStartedAtMillis}"
+        } else {
+            "trip_${config.destination.id}_${destKeyLat}_${destKeyLng}"
+        }
         smsTriggerEngine = com.rafiqalmahatta.app.domain.engine.SmsTriggerEngine(
+            tripKey = tripSessionKey,
+            destinationName = config.destination.name,
             distanceStepMeters = if (config.isSimulatedDemo && config.smsDistanceStepMeters > 0) {
                 config.smsDistanceStepMeters.coerceAtMost(1_500)
             } else {
                 config.smsDistanceStepMeters
             },
             etaChangeThresholdMinutes = config.smsEtaChangeThresholdMinutes,
+            minDelayThresholdMinutes = config.trafficDelayThresholdMinutes.coerceIn(3, 20),
             sendOnStatusChange = config.smsOnStatusChange,
             minDistanceCooldownMs = if (config.isSimulatedDemo) 8_000L else 60_000L,
-            minEtaShiftCooldownMs = if (config.isSimulatedDemo) 8_000L else 90_000L
+            minDelayCooldownMs = if (config.isSimulatedDemo) 8_000L else 5 * 60_000L,
+            failedRetryCooldownMs = if (config.isSimulatedDemo) 10_000L else 60_000L,
+            stateStore = if (config.isSimulatedDemo) null else container.tripSmsStateStore
         )
 
         val initialSnapshot = TripSnapshot(
@@ -365,12 +377,6 @@ class TripTrackingService : LifecycleService() {
             }
             if (!resolved.isNullOrBlank()) {
                 cachedCurrentPlaceName = resolved
-            } else if (cachedCurrentPlaceName == null) {
-                cachedCurrentPlaceName = if (AnnouncementFormatter.isArabic(prefs.language)) {
-                    "في الطريق إلى ${config.destination.name}"
-                } else {
-                    "En route to ${config.destination.name}"
-                }
             }
         }
 
@@ -448,19 +454,27 @@ class TripTrackingService : LifecycleService() {
             requestLocationUpdates(currentPollingIntervalMs)
         }
 
-        // --- Automated SMS updates via SmsTriggerEngine (Start, Distance Progress, Arrival Clock Shift, Traffic Delay, Arrival) ---
-        if (liveAutoSmsEnabled && config.smsContactPhone.isNotBlank()) {
+        // --- Automated personal SMS updates via SmsTriggerEngine (Start, Material Delay, Verified Arrival) ---
+        val isTripCurrentlyActive = currentConfig != null && latestState is TripState.Active
+        if (isTripCurrentlyActive && liveAutoSmsEnabled && config.smsContactPhone.isNotBlank()) {
+            val straightDistance = GeoMath.distanceMeters(point, config.destination.location)
             val smsDecision = smsTriggerEngine?.evaluate(
                 currentLocation = point,
                 remainingDistanceMeters = eval.remainingDistanceMeters,
                 estimatedMinutesRemaining = eval.estimatedMinutesRemaining,
                 newAlerts = eval.newAlerts,
                 trafficDelayTriggered = (trafficEval != null && trafficEval.shouldAnnounceAlert && !trafficEval.isRecoveryAnnouncement),
-                nowMillis = now
+                nowMillis = now,
+                detectedDelayMinutes = trafficDelayMin,
+                straightDistanceMeters = straightDistance,
+                speedMps = speedMps,
+                isTripActive = true,
+                hasResolvedRealLocation = true
             )
             if (smsDecision != null) {
                 sendStatusSmsIfConfigured(
                     reason = smsDecision.reason,
+                    delayMinutesOverride = smsDecision.delayMinutes.takeIf { it > 0 },
                     previousArrivalClockMillis = smsDecision.previousArrivalClockMillis,
                     etaShiftMinutes = smsDecision.etaShiftMinutes
                 )
@@ -547,7 +561,8 @@ class TripTrackingService : LifecycleService() {
         }
         if (liveAutoSmsEnabled && config.smsContactPhone.isNotBlank()) {
             sendStatusSmsIfConfigured(
-                reason = SmsUpdateReason.ETA_CLOCK_CHANGED,
+                reason = SmsUpdateReason.TRAFFIC_DELAY,
+                delayMinutesOverride = 7,
                 previousArrivalClockMillis = prevArrivalMillis,
                 etaShiftMinutes = 7
             )
@@ -618,10 +633,15 @@ class TripTrackingService : LifecycleService() {
     private suspend fun sendStatusSmsIfConfigured(
         reason: SmsUpdateReason,
         forceManual: Boolean = false,
+        delayMinutesOverride: Int? = null,
         previousArrivalClockMillis: Long? = null,
         etaShiftMinutes: Int = 0
     ) {
+        // Never send any automatic or trip SMS outside an active trip
         val config = currentConfig ?: return
+        val activeState = container.activeTripRepository.tripState.value as? TripState.Active ?: return
+        val snapshot = activeState.snapshot
+
         val phone = config.smsContactPhone.trim()
         val prefs = container.alertPreferencesRepository.getCurrent()
         val arabic = AnnouncementFormatter.isArabic(prefs.language)
@@ -638,37 +658,69 @@ class TripTrackingService : LifecycleService() {
             return
         }
 
-        val snapshot = (container.activeTripRepository.tripState.value as? TripState.Active)?.snapshot
         val now = System.currentTimeMillis()
+        val effectiveDelayMinutes = delayMinutesOverride
+            ?: snapshot.trafficDelayMinutes.takeIf { it > 0 }
+            ?: etaShiftMinutes.takeIf { it > 0 }
+            ?: 0
+
         val smsBody = AutoSmsFormatter.formatTripSms(
             reason = reason,
             destinationName = config.destination.name,
-            currentPlaceName = snapshot?.currentPlaceName ?: cachedCurrentPlaceName,
-            currentLocation = snapshot?.currentLocation,
-            estimatedMinutesRemaining = snapshot?.estimatedMinutesRemaining,
-            remainingDistanceMeters = snapshot?.remainingDistanceMeters,
-            trafficCondition = snapshot?.trafficStatus ?: TrafficCondition.NORMAL,
-            trafficDelayMinutes = snapshot?.trafficDelayMinutes ?: 0,
+            currentPlaceName = snapshot.currentPlaceName ?: cachedCurrentPlaceName,
+            currentLocation = snapshot.currentLocation,
+            estimatedMinutesRemaining = snapshot.estimatedMinutesRemaining,
+            remainingDistanceMeters = snapshot.remainingDistanceMeters,
+            trafficCondition = snapshot.trafficStatus,
+            trafficDelayMinutes = effectiveDelayMinutes,
             previousArrivalClockMillis = previousArrivalClockMillis,
             etaShiftMinutes = etaShiftMinutes,
             language = prefs.language,
             nowMillis = now
         )
 
-        val result = container.autoSmsManager.sendSms(phone, smsBody)
+        val result = container.autoSmsManager.sendSmsConfirmed(phone, smsBody)
         val recipientLabel = config.smsContactName.takeIf { it.isNotBlank() } ?: phone
         when (result) {
             is SmsSendResult.Sent -> {
                 smsTriggerEngine?.markSent(
                     reason = reason,
-                    location = snapshot?.currentLocation,
-                    estimatedMinutesRemaining = snapshot?.estimatedMinutesRemaining,
-                    nowMillis = now
+                    location = snapshot.currentLocation,
+                    estimatedMinutesRemaining = snapshot.estimatedMinutesRemaining,
+                    nowMillis = now,
+                    delayMinutesSent = effectiveDelayMinutes
                 )
+                val simLabelAr = result.usedSimSlot?.let { slot ->
+                    if (slot == 1) " عبر الشريحة الأولى" else " عبر الشريحة $slot"
+                }.orEmpty()
+                val simLabelEn = result.usedSimSlot?.let { " via SIM $it" }.orEmpty()
+                val spokenConfirmation = when (reason) {
+                    SmsUpdateReason.TRIP_STARTED -> if (arabic) {
+                        "تم إرسال رسالة بدء الرحلة إلى $recipientLabel$simLabelAr."
+                    } else {
+                        "Trip start message sent to $recipientLabel$simLabelEn."
+                    }
+                    SmsUpdateReason.TRAFFIC_DELAY,
+                    SmsUpdateReason.ETA_CLOCK_CHANGED -> if (arabic) {
+                        "تم إرسال رسالة التأخير إلى $recipientLabel$simLabelAr."
+                    } else {
+                        "Delay update message sent to $recipientLabel$simLabelEn."
+                    }
+                    SmsUpdateReason.ARRIVED -> if (arabic) {
+                        "تم إرسال رسالة الوصول إلى $recipientLabel$simLabelAr."
+                    } else {
+                        "Arrival confirmation message sent to $recipientLabel$simLabelEn."
+                    }
+                    else -> if (arabic) {
+                        "تم إرسال الرسالة إلى $recipientLabel$simLabelAr."
+                    } else {
+                        "Message sent to $recipientLabel$simLabelEn."
+                    }
+                }
                 val note = if (arabic) {
-                    "تم إرسال SMS إلى $recipientLabel (${AutoSmsFormatter.formatClockTime(now, true)})"
+                    "$spokenConfirmation (${AutoSmsFormatter.formatClockTime(now, true)})"
                 } else {
-                    "SMS sent to $recipientLabel (${AutoSmsFormatter.formatClockTime(now, false)})"
+                    "$spokenConfirmation (${AutoSmsFormatter.formatClockTime(now, false)})"
                 }
                 container.activeTripRepository.updateSnapshot { prev ->
                     prev.copy(
@@ -678,11 +730,26 @@ class TripTrackingService : LifecycleService() {
                         lastSmsBlockedByOem = false
                     )
                 }
-                if (forceManual) {
-                    container.activeTripRepository.emitAccessibilityAnnouncement(note)
+                container.activeTripRepository.emitAccessibilityAnnouncement(spokenConfirmation)
+                if (activeAlertJob?.isActive != true) {
+                    lifecycleScope.launch {
+                        container.alertAudioManager.playProximityAlert(
+                            message = spokenConfirmation,
+                            channel = config.audioChannel,
+                            soundOption = AlertSoundOption.CHIME_GENTLE,
+                            language = prefs.language,
+                            speechRate = prefs.ttsSpeechRate,
+                            pitch = prefs.ttsPitch,
+                            playChimeFirst = false,
+                            ttsEnginePackage = prefs.ttsEnginePackage,
+                            volumeMode = prefs.volumeMode,
+                            customVolumePercent = prefs.customVolumePercent
+                        )
+                    }
                 }
             }
             SmsSendResult.MissingPermission -> {
+                smsTriggerEngine?.markFailed(now)
                 val err = if (arabic) {
                     "تعذّر إرسال SMS: يرجى منح إذن إرسال الرسائل النصية."
                 } else {
@@ -694,20 +761,21 @@ class TripTrackingService : LifecycleService() {
                 if (forceManual) container.activeTripRepository.emitAccessibilityAnnouncement(err)
             }
             is SmsSendResult.SecurityBlocked -> {
+                smsTriggerEngine?.markFailed(now)
                 val err = if (arabic) {
-                    "قيّد الهاتف إرسال SMS في الخلفية (اختر شريحة SMS الافتراضية أو اسمح بالإعدادات المقيدة للتطبيق). يمكنك الإرسال عبر تطبيق الرسائل بالأسفل."
+                    "قيّد الهاتف إرسال SMS التلقائي في الخلفية (تأكد من منح إذن الرسائل والهاتف والسماح بالإعدادات المقيدة للتطبيق)."
                 } else {
-                    "Device/OEM restricted background SMS (${result.details}). Select default SMS SIM or allow restricted settings, or tap Open Messages below."
+                    "Device/OEM restricted direct SMS (${result.details}). Please check SMS & Phone permissions and Restricted Settings."
                 }
                 container.activeTripRepository.updateSnapshot {
                     it.copy(lastSmsStatusNote = err, lastSmsBlockedByOem = true)
                 }
                 if (forceManual) {
-                    container.autoSmsManager.openSmsComposerFallback(phone, smsBody)
                     container.activeTripRepository.emitAccessibilityAnnouncement(err)
                 }
             }
             SmsSendResult.InvalidPhoneNumber -> {
+                smsTriggerEngine?.markFailed(now)
                 val err = if (arabic) "رقم الهاتف المحفوظ للرسائل غير صالح." else "Saved SMS phone number is invalid."
                 container.activeTripRepository.updateSnapshot {
                     it.copy(lastSmsStatusNote = err, lastSmsBlockedByOem = false)
@@ -715,7 +783,8 @@ class TripTrackingService : LifecycleService() {
                 if (forceManual) container.activeTripRepository.emitAccessibilityAnnouncement(err)
             }
             is SmsSendResult.Failed -> {
-                val err = if (arabic) "فشل إرسال رسالة SMS: ${result.reason}" else "Failed to send SMS: ${result.reason}"
+                smsTriggerEngine?.markFailed(now)
+                val err = if (arabic) "لم يتم تأكيد إرسال SMS: ${result.reason}" else "SMS not confirmed sent: ${result.reason}"
                 container.activeTripRepository.updateSnapshot {
                     it.copy(lastSmsStatusNote = err, lastSmsBlockedByOem = false)
                 }
@@ -933,6 +1002,8 @@ class TripTrackingService : LifecycleService() {
         }
 
         container.activeTripRepository.setIdle()
+        smsTriggerEngine?.clearPersistedState()
+        smsTriggerEngine = null
         currentConfig = null
         triggerEngine = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

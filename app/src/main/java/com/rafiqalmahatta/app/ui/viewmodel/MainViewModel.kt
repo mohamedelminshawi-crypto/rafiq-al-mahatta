@@ -1157,12 +1157,28 @@ class MainViewModel(
         return when (val result = container.autoSmsManager.sendSms(phone, body)) {
             is com.rafiqalmahatta.app.sms.SmsSendResult.Sent -> {
                 val recipient = prefs.smsContactName.ifBlank { phone }
+                val simAr = result.usedSimSlot?.let { if (it == 1) " عبر الشريحة الأولى" else " عبر الشريحة $it" }.orEmpty()
+                val simEn = result.usedSimSlot?.let { " via SIM $it" }.orEmpty()
                 val msg = if (arabic) {
-                    "تم إرسال رسالة SMS تجريبية بنجاح إلى $recipient."
+                    "تم إرسال الرسالة التجريبية إلى $recipient$simAr."
                 } else {
-                    "Test SMS sent successfully to $recipient."
+                    "Test SMS sent directly to $recipient$simEn."
                 }
                 container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+                viewModelScope.launch {
+                    container.alertAudioManager.playProximityAlert(
+                        message = msg,
+                        channel = prefs.audioChannel,
+                        soundOption = AlertSoundOption.CHIME_GENTLE,
+                        language = prefs.language,
+                        speechRate = prefs.ttsSpeechRate,
+                        pitch = prefs.ttsPitch,
+                        playChimeFirst = false,
+                        ttsEnginePackage = prefs.ttsEnginePackage,
+                        volumeMode = prefs.volumeMode,
+                        customVolumePercent = prefs.customVolumePercent
+                    )
+                }
                 true to msg
             }
             com.rafiqalmahatta.app.sms.SmsSendResult.MissingPermission -> {
@@ -1180,12 +1196,10 @@ class MainViewModel(
                 }
             }
             is com.rafiqalmahatta.app.sms.SmsSendResult.SecurityBlocked -> {
-                // Open default Messages app as guaranteed fallback if OEM restricts background SMS
-                container.autoSmsManager.openSmsComposerFallback(phone, body)
                 false to if (arabic) {
-                    "قيّد النظام الإرسال التلقائي في الخلفية (تأكد من تحديد شريحة SMS الافتراضية أو السماح بالإعدادات المقيدة). تم فتح تطبيق الرسائل لإرسالها."
+                    "قيّد النظام الإرسال المباشر (يرجى منح إذن الرسائل والهاتف والسماح بالإعدادات المقيدة للتطبيق)."
                 } else {
-                    "Android/OEM blocked background SMS (${result.details}). Opened your Messages app as a fallback."
+                    "Android/OEM restricted direct SMS (${result.details}). Please check SMS & Phone permissions."
                 }
             }
             is com.rafiqalmahatta.app.sms.SmsSendResult.Failed -> {

@@ -13,8 +13,9 @@
     <!-- Persistent foreground notification (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Optional automated SMS location & ETA sharing to a trusted contact -->
+    <!-- Optional automated SMS location & ETA sharing to a trusted contact (SIM 1 default on Dual-SIM) -->
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- In-app APK update installer -->

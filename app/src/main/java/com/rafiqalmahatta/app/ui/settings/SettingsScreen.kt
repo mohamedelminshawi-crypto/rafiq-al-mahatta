@@ -236,8 +236,10 @@ fun SettingsScreen(
     }
 
     val smsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[Manifest.permission.SEND_SMS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
         val action = pendingSmsAction
         pendingSmsAction = null
         if (granted) {
@@ -1503,7 +1505,7 @@ fun SettingsScreen(
                                         onUpdateAutoSmsEnabled(true)
                                     } else {
                                         pendingSmsAction = "enable"
-                                        smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                        smsPermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE))
                                     }
                                 } else {
                                     onUpdateAutoSmsEnabled(false)
@@ -1599,7 +1601,7 @@ fun SettingsScreen(
                                                 if (msg.isNotBlank()) scope.launch { snackbarHostState.showSnackbar(msg) }
                                             } else {
                                                 pendingSmsAction = "test"
-                                                smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                                smsPermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE))
                                             }
                                         },
                                         shape = RoundedCornerShape(14.dp),
@@ -1735,16 +1737,8 @@ fun SettingsScreen(
 
                     // SECTION 7: البطارية والتحديثات وحول التطبيق (BATTERY, IN-APP UPDATER, PERMISSIONS & ABOUT)
                     SettingsSection.SYSTEM_ABOUT -> {
-                        val hasBuiltInGitHubFeed = BuildConfig.DEFAULT_UPDATE_FEED_URL.isNotBlank()
-                        var draftManifestUrl by remember(preferences.updateManifestUrl) {
-                            mutableStateOf(preferences.updateManifestUrl)
-                        }
-                        var showCustomUrlEditor by rememberSaveable {
-                            mutableStateOf(!hasBuiltInGitHubFeed || preferences.updateManifestUrl.isNotBlank())
-                        }
-
                         AccessibleSectionHeader(
-                            title = localized(isArabic, "التحقق من التحديثات والتثبيت من داخل التطبيق", "In-App Updates & Installer")
+                            title = localized(isArabic, "التحقق من التحديثات", "App Updates")
                         )
                         Card(
                             shape = RoundedCornerShape(16.dp),
@@ -1764,23 +1758,6 @@ fun SettingsScreen(
                                     ),
                                     style = MaterialTheme.typography.titleMedium
                                 )
-                                Text(
-                                    text = if (hasBuiltInGitHubFeed && preferences.updateManifestUrl.isBlank()) {
-                                        localized(
-                                            isArabic,
-                                            "التحديث التلقائي مرتبط مباشرةً بـ GitHub. اضغط «التحقق من التحديثات الآن» لتحميل وتثبيت أحدث إصدار من داخل التطبيق بدون إدخال أي روابط.",
-                                            "Automatic updates are connected directly to GitHub. Tap 'Check for Updates Now' to download and install the latest release without entering any links."
-                                        )
-                                    } else {
-                                        localized(
-                                            isArabic,
-                                            "يتحقق التطبيق تلقائياً من آخر إصدار (GitHub Releases أو JSON أو APK مباشر) ويحمله ويثبته من داخل التطبيق.",
-                                            "Checks GitHub Releases, a JSON manifest, or a direct APK link to download and install updates right inside the app."
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
 
                                 AccessiblePrimaryButton(
                                     text = when (appUpdateState) {
@@ -1790,67 +1767,13 @@ fun SettingsScreen(
                                     icon = Icons.Default.SystemUpdate,
                                     enabled = appUpdateState !is AppUpdateState.Checking && appUpdateState !is AppUpdateState.Downloading,
                                     onClick = {
-                                        val feedToCheck = if (showCustomUrlEditor) {
-                                            onUpdateManifestUrl(draftManifestUrl)
-                                            draftManifestUrl
-                                        } else {
-                                            preferences.updateManifestUrl
+                                        if (preferences.updateManifestUrl.isNotBlank()) {
+                                            onUpdateManifestUrl("")
                                         }
-                                        onCheckForUpdates(feedToCheck)
+                                        onCheckForUpdates("")
                                     },
                                     modifier = Modifier.defaultMinSize(minHeight = 56.dp)
                                 )
-
-                                if (hasBuiltInGitHubFeed) {
-                                    TextButton(
-                                        onClick = {
-                                            if (showCustomUrlEditor) {
-                                                draftManifestUrl = ""
-                                                onUpdateManifestUrl("")
-                                                showCustomUrlEditor = false
-                                            } else {
-                                                showCustomUrlEditor = true
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = if (showCustomUrlEditor) {
-                                                localized(isArabic, "العودة للتحديث التلقائي من GitHub (بدون روابط)", "Switch Back to Automatic GitHub Updates")
-                                            } else {
-                                                localized(isArabic, "تخصيص رابط تحديثات آخر (اختياري)", "Use Custom Update URL (Optional)")
-                                            }
-                                        )
-                                    }
-                                }
-
-                                if (showCustomUrlEditor) {
-                                    OutlinedTextField(
-                                        value = draftManifestUrl,
-                                        onValueChange = { draftManifestUrl = it },
-                                        singleLine = true,
-                                        label = {
-                                            Text(localized(isArabic, "رابط التحديثات المخصص (اتركه فارغاً لـ GitHub)", "Custom Update URL (Leave blank for GitHub)"))
-                                        },
-                                        trailingIcon = {
-                                            IconButton(
-                                                onClick = {
-                                                    val clip = clipboardManager.getText()?.text?.trim().orEmpty()
-                                                    if (clip.isNotBlank()) {
-                                                        draftManifestUrl = clip
-                                                        onUpdateManifestUrl(clip)
-                                                    }
-                                                },
-                                                modifier = Modifier.semantics {
-                                                    contentDescription = localized(isArabic, "لصق رابط", "Paste URL")
-                                                }
-                                            ) {
-                                                Icon(imageVector = Icons.Default.ContentPaste, contentDescription = null)
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
 
                                 when (val st = appUpdateState) {
                                     is AppUpdateState.Checking -> {

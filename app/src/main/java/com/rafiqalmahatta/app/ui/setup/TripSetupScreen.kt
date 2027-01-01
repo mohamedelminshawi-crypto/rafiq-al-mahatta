@@ -100,8 +100,13 @@ fun TripSetupScreen(
     var simulatedDemo by remember { mutableStateOf(false) }
 
     val smsPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted ->
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[android.Manifest.permission.SEND_SMS] == true ||
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.SEND_SMS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) {
             autoSmsEnabled = true
         }
@@ -602,7 +607,7 @@ fun TripSetupScreen(
                         if (granted) {
                             autoSmsEnabled = true
                         } else {
-                            smsPermissionLauncher.launch(android.Manifest.permission.SEND_SMS)
+                            smsPermissionLauncher.launch(arrayOf(android.Manifest.permission.SEND_SMS, android.Manifest.permission.READ_PHONE_STATE))
                         }
                     } else {
                         autoSmsEnabled = false
