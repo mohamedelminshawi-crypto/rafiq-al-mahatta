@@ -15,7 +15,7 @@ val localProperties = Properties().apply {
 }
 val routingApiKey: String = localProperties.getProperty("ROUTING_API_KEY") ?: ""
 val defaultUpdateFeedUrl: String = localProperties.getProperty("DEFAULT_UPDATE_FEED_URL")
-    ?: "https://api.github.com/repos/mohamedelminshawi-crypto/rafiq-al-mahatta/releases/latest"
+    ?: "https://raw.githubusercontent.com/mohamedelminshawi-crypto/rafiq-al-mahatta/releases/update.json"
 
 android {
     namespace = "com.rafiqalmahatta.app"
