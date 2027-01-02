@@ -11,27 +11,33 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// High-contrast accessible palette engineered for low-vision legibility
-val NavyMidnight = Color(0xFF0B132B)
-val NavySurface = Color(0xFF1C2541)
-val NavySurfaceVariant = Color(0xFF283655)
+// Rafiq Al-Mahatta Official Visual Identity — Deep Navy Blue, Turquoise, and Crisp White
+// Engineered for WCAG high-contrast legibility for blind & low-vision travelers
+val NavyMidnight = Color(0xFF0C2039)
+val NavySurface = Color(0xFF132C4D)
+val NavySurfaceVariant = Color(0xFF1C3A61)
+val TurquoisePrimary = Color(0xFF14B8A6)
+val TurquoiseBright = Color(0xFF2DD4BF)
+val TurquoiseDeep = Color(0xFF0F766E)
 val AmberBeacon = Color(0xFFFFB703)
-val AmberDark = Color(0xFFB46900)
-val TealSignal = Color(0xFF2EC4B6)
 val CoralStop = Color(0xFFE63946)
-val CrispWhite = Color(0xFFFDFEFE)
-val SoftIce = Color(0xFFE8EEF5)
-val MutedSlate = Color(0xFFB8C5D6)
+val CrispWhite = Color(0xFFFFFFFF)
+val SoftIce = Color(0xFFE8F1F8)
+val MutedSlate = Color(0xFFBBD0E4)
 
 private val HighContrastDarkColors = darkColorScheme(
-    primary = AmberBeacon,
-    onPrimary = Color(0xFF1A1100),
-    primaryContainer = Color(0xFF473100),
-    onPrimaryContainer = Color(0xFFFFE08A),
-    secondary = TealSignal,
-    onSecondary = Color(0xFF00201D),
-    secondaryContainer = Color(0xFF004D46),
-    onSecondaryContainer = Color(0xFFB5F5EE),
+    primary = TurquoiseBright,
+    onPrimary = Color(0xFF042220),
+    primaryContainer = Color(0xFF0B4F4A),
+    onPrimaryContainer = Color(0xFFC8FAF2),
+    secondary = Color(0xFF7DD3FC),
+    onSecondary = Color(0xFF052336),
+    secondaryContainer = Color(0xFF133C5E),
+    onSecondaryContainer = Color(0xFFD6EFFF),
+    tertiary = AmberBeacon,
+    onTertiary = Color(0xFF1A1100),
+    tertiaryContainer = Color(0xFF473100),
+    onTertiaryContainer = Color(0xFFFFE08A),
     error = CoralStop,
     onError = Color.White,
     errorContainer = Color(0xFF5C0E16),
@@ -42,29 +48,33 @@ private val HighContrastDarkColors = darkColorScheme(
     onSurface = CrispWhite,
     surfaceVariant = NavySurfaceVariant,
     onSurfaceVariant = MutedSlate,
-    outline = Color(0xFF5A6B8C)
+    outline = Color(0xFF4E6F94)
 )
 
 private val HighContrastLightColors = lightColorScheme(
-    primary = Color(0xFF0D3B66),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFD6E6FA),
-    onPrimaryContainer = Color(0xFF07223B),
-    secondary = Color(0xFF006D63),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFC5F2EC),
-    onSecondaryContainer = Color(0xFF002E29),
+    primary = NavyMidnight,
+    onPrimary = CrispWhite,
+    primaryContainer = Color(0xFFD6E8FA),
+    onPrimaryContainer = Color(0xFF071A30),
+    secondary = TurquoiseDeep,
+    onSecondary = CrispWhite,
+    secondaryContainer = Color(0xFFCCFBF1),
+    onSecondaryContainer = Color(0xFF042F2E),
+    tertiary = Color(0xFFB46900),
+    onTertiary = CrispWhite,
+    tertiaryContainer = Color(0xFFFFE8B3),
+    onTertiaryContainer = Color(0xFF331C00),
     error = Color(0xFFB00020),
-    onError = Color.White,
+    onError = CrispWhite,
     errorContainer = Color(0xFFFFDAD9),
     onErrorContainer = Color(0xFF410006),
-    background = Color(0xFFF7F9FC),
-    onBackground = Color(0xFF0B132B),
-    surface = Color.White,
-    onSurface = Color(0xFF0B132B),
+    background = Color(0xFFF6FAFD),
+    onBackground = NavyMidnight,
+    surface = CrispWhite,
+    onSurface = NavyMidnight,
     surfaceVariant = SoftIce,
-    onSurfaceVariant = Color(0xFF33415C),
-    outline = Color(0xFF5C6B82)
+    onSurfaceVariant = Color(0xFF2B4363),
+    outline = Color(0xFF526E8F)
 )
 
 val AccessibleTypography = Typography(

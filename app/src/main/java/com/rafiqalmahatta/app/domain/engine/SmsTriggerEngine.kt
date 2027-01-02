@@ -15,27 +15,25 @@ data class SmsTriggerDecision(
     val delayMinutes: Int = 0,
     val previousArrivalClockMillis: Long? = null,
     val etaShiftMinutes: Int = 0,
-    val traveledSinceLastMeters: Double = 0.0
+    val traveledSinceLastMeters: Double = 0.0,
+    val progressPercent: Int? = null
 )
 
 /**
- * Pure-Kotlin, restart-safe state machine governing automatic personal trip SMS updates:
+ * Pure-Kotlin, restart-safe state machine governing automatic Modern Standard Arabic trip SMS updates:
  *
- * 1. **Active Trip Guard**: Never triggers outside an active trip (`isTripActive == true`).
- * 2. **Trip Started (`TRIP_STARTED`)**: Sent strictly ONCE per trip after acquiring a real
- *    valid GPS fix and resolved location. Persisted so restarting the app never resends it.
- * 3. **Delay Alert (`TRAFFIC_DELAY`)**: Sent ONLY when a genuine, material delay occurs
- *    (traffic delay >= threshold OR expected arrival clock slips later by >= threshold).
- *    Strictly distinguishes `delayMinutes` from `estimatedMinutesRemaining`.
- *    After sending a delay message, suppresses minor fluctuations and only sends a fresh update
- *    if cooldown has elapsed AND the arrival time shifts materially again.
- * 4. **Verified Arrival (`ARRIVED`)**: Sent strictly ONCE only after real arrival at the
- *    destination station is confirmed (never on mere approaching / pre-alert / primary-alert).
- * 5. **Optional Distance Progress (`DISTANCE_PROGRESS`)**: Supported when explicitly enabled
- *    (`distanceStepMeters > 0`), defaulting to off (0) so trips stay clean and spam-free.
- * 6. **Honest Failure Handling**: State is marked sent and persisted ONLY when [markSent] is
- *    called after confirmed transmission. Failed sends call [markFailed] for backoff without
- *    falsely marking the event as sent.
+ * 1. **Active Trip Guard**: Never triggers outside an active (non-paused) trip.
+ * 2. **Trip Started (`TRIP_STARTED`)**: Sent strictly ONCE per trip when enabled.
+ * 3. **Quarter Distance (`QUARTER_DISTANCE`, 25%)**: Sent strictly ONCE when actual route distance
+ *    is reliable and progress >= 25% (and < 50% if half hasn't been sent yet, or consumed cleanly).
+ * 4. **Half Distance (`HALF_DISTANCE`, 50%)**: Sent strictly ONCE when actual route distance is
+ *    reliable and progress >= 50%.
+ * 5. **Delay Alert (`TRAFFIC_DELAY`)**: Sent ONLY on genuine material delay (>= threshold),
+ *    strictly distinguishing `delayMinutes` from remaining ETA, and suppressing minor noise.
+ * 6. **Verified Arrival (`ARRIVED`)**: Sent strictly ONCE only when actual arrival is verified
+ *    with acceptable GPS accuracy (never on mere proximity or lost GPS signal).
+ * 7. **Per-Recipient Event Idempotency**: Tracks confirmed recipient event keys in [TripSmsStateStore]
+ *    so partial failures or restarts never resend to contacts who already received that event.
  */
 class SmsTriggerEngine(
     private val tripKey: String = "active_trip",
@@ -44,12 +42,19 @@ class SmsTriggerEngine(
     private val etaChangeThresholdMinutes: Int = 5,
     private val minDelayThresholdMinutes: Int = 5,
     private val sendOnStatusChange: Boolean = true,
+    private val sendOnTripStart: Boolean = true,
+    private val sendOnQuarterDistance: Boolean = true,
+    private val sendOnHalfDistance: Boolean = true,
+    private val sendOnDelay: Boolean = true,
+    private val sendOnArrival: Boolean = true,
     private val minDistanceCooldownMs: Long = 60_000L,
     private val minDelayCooldownMs: Long = 5 * 60_000L,
     private val failedRetryCooldownMs: Long = 60_000L,
     private val stateStore: TripSmsStateStore? = null
 ) {
     private var hasSentStartSms: Boolean = false
+    private var hasSentQuarterSms: Boolean = false
+    private var hasSentHalfSms: Boolean = false
     private var hasSentApproachingSms: Boolean = false
     private var hasSentArrivedSms: Boolean = false
 
@@ -62,6 +67,7 @@ class SmsTriggerEngine(
     private var lastDistanceSmsAtMillis: Long = 0L
     private var lastDelaySmsAtMillis: Long = 0L
     private var lastFailedAttemptAtMillis: Long = 0L
+    private val sentRecipientEventKeys = mutableSetOf<String>()
 
     private var consecutiveArrivalFixes: Int = 0
 
@@ -72,6 +78,8 @@ class SmsTriggerEngine(
     private fun restoreFromStore() {
         val saved = stateStore?.load(tripKey) ?: return
         hasSentStartSms = saved.hasSentStartSms
+        hasSentQuarterSms = saved.hasSentQuarterSms
+        hasSentHalfSms = saved.hasSentHalfSms
         hasSentApproachingSms = saved.hasSentApproachingSms
         hasSentArrivedSms = saved.hasSentArrivedSms
         delaySmsCount = saved.delaySmsCount
@@ -79,10 +87,11 @@ class SmsTriggerEngine(
         lastSentExpectedArrivalMillis = saved.lastSentExpectedArrivalMillis
         lastDelaySmsAtMillis = saved.lastDelaySmsAtMillis
         lastDistanceSmsAtMillis = saved.lastDistanceSmsAtMillis
+        sentRecipientEventKeys.clear()
+        sentRecipientEventKeys.addAll(saved.sentRecipientEventKeys)
         if (saved.lastSentLat != null && saved.lastSentLng != null) {
             lastSentLocation = GeoPoint(saved.lastSentLat, saved.lastSentLng)
         }
-        // Reconstruct baseline expected arrival before previously reported delay
         if (saved.lastSentExpectedArrivalMillis != null) {
             initialExpectedArrivalMillis = saved.lastSentExpectedArrivalMillis -
                 saved.lastSentDelayMinutes.coerceAtLeast(0) * 60_000L
@@ -94,6 +103,8 @@ class SmsTriggerEngine(
             tripKey = tripKey,
             destinationName = destinationName,
             hasSentStartSms = hasSentStartSms,
+            hasSentQuarterSms = hasSentQuarterSms,
+            hasSentHalfSms = hasSentHalfSms,
             hasSentApproachingSms = hasSentApproachingSms,
             hasSentArrivedSms = hasSentArrivedSms,
             delaySmsCount = delaySmsCount,
@@ -103,8 +114,48 @@ class SmsTriggerEngine(
             lastDistanceSmsAtMillis = lastDistanceSmsAtMillis,
             lastSentLat = lastSentLocation?.latitude,
             lastSentLng = lastSentLocation?.longitude,
+            sentRecipientEventKeys = sentRecipientEventKeys.toSet(),
             updatedAtMillis = nowMillis
         )
+
+    fun hasConfirmedArrival(): Boolean = hasSentArrivedSms
+
+    fun hasSentToRecipient(eventKey: String): Boolean = eventKey in sentRecipientEventKeys
+
+    fun recordRecipientConfirmed(eventKey: String, nowMillis: Long) {
+        sentRecipientEventKeys += eventKey
+        stateStore?.save(exportState(nowMillis))
+    }
+
+    /**
+     * Checks whether the current GPS fix represents a verified, accurate arrival at the destination.
+     * Rejects inaccurate / lost GPS fixes (accuracy > 85m) and mere high-speed passes.
+     */
+    fun isVerifiedArrival(
+        straightDistanceMeters: Double,
+        newAlerts: List<FiredAlertEvent>,
+        speedMps: Float?,
+        accuracyMeters: Float?
+    ): Boolean {
+        val accuracyTooPoor = accuracyMeters != null && accuracyMeters > MAX_ARRIVAL_ACCURACY_METERS
+        if (accuracyTooPoor) {
+            consecutiveArrivalFixes = 0
+            return false
+        }
+        val withinStrictArrivalZone = straightDistanceMeters <= VERIFIED_ARRIVAL_SUSTAINED_METERS &&
+            (speedMps == null || speedMps <= MAX_ARRIVAL_SPEED_MPS)
+        if (withinStrictArrivalZone) {
+            consecutiveArrivalFixes++
+        } else {
+            consecutiveArrivalFixes = 0
+        }
+
+        val arrivalStageConfirmed = newAlerts.any { it.stage == AlertStage.ARRIVAL } &&
+            straightDistanceMeters <= 125.0
+        return arrivalStageConfirmed ||
+            straightDistanceMeters <= VERIFIED_ARRIVAL_IMMEDIATE_METERS ||
+            consecutiveArrivalFixes >= REQUIRED_ARRIVAL_FIXES
+    }
 
     fun evaluate(
         currentLocation: GeoPoint,
@@ -116,47 +167,78 @@ class SmsTriggerEngine(
         detectedDelayMinutes: Int = 0,
         straightDistanceMeters: Double = remainingDistanceMeters,
         speedMps: Float? = null,
+        accuracyMeters: Float? = null,
+        progressPercent: Int? = null,
+        isDistanceReliable: Boolean = false,
         isTripActive: Boolean = true,
         hasResolvedRealLocation: Boolean = true
     ): SmsTriggerDecision? {
-        // Rule 8: Never send any automatic message outside an active trip
         if (!isTripActive || !currentLocation.isValid()) {
             return null
         }
 
-        // Backoff after a recent transmission failure so we don't spam retries every GPS tick
         if (lastFailedAttemptAtMillis > 0L && (nowMillis - lastFailedAttemptAtMillis) < failedRetryCooldownMs) {
             return null
         }
 
-        // Once arrival confirmation has been sent, no further trip messages are ever emitted
         if (hasSentArrivedSms) {
             return null
         }
 
-        // Track consecutive verified-arrival fixes (never trigger arrival on mere proximity)
-        val withinStrictArrivalZone = straightDistanceMeters <= VERIFIED_ARRIVAL_SUSTAINED_METERS &&
-            (speedMps == null || speedMps <= MAX_ARRIVAL_SPEED_MPS)
-        if (withinStrictArrivalZone) {
-            consecutiveArrivalFixes++
-        } else {
-            consecutiveArrivalFixes = 0
-        }
+        val confirmedAtDestination = isVerifiedArrival(
+            straightDistanceMeters = straightDistanceMeters,
+            newAlerts = newAlerts,
+            speedMps = speedMps,
+            accuracyMeters = accuracyMeters
+        )
 
-        val arrivalStageConfirmed = newAlerts.any { it.stage == AlertStage.ARRIVAL }
-        val confirmedAtDestination = arrivalStageConfirmed ||
-            straightDistanceMeters <= VERIFIED_ARRIVAL_IMMEDIATE_METERS ||
-            consecutiveArrivalFixes >= REQUIRED_ARRIVAL_FIXES
-
-        // 1. Verified Arrival Confirmation (highest priority — sent strictly once upon real arrival)
+        // 1. Verified Arrival Confirmation (highest priority — sent strictly once)
         if (confirmedAtDestination) {
-            return SmsTriggerDecision(reason = SmsUpdateReason.ARRIVED)
+            return if (sendOnArrival) {
+                SmsTriggerDecision(reason = SmsUpdateReason.ARRIVED, progressPercent = 100)
+            } else {
+                null
+            }
         }
 
         // 2. Trip Started (strictly once on first real location fix)
         if (!hasSentStartSms) {
             if (!hasResolvedRealLocation) return null
-            return SmsTriggerDecision(reason = SmsUpdateReason.TRIP_STARTED)
+            if (!sendOnTripStart) {
+                hasSentStartSms = true
+                stateStore?.save(exportState(nowMillis))
+            } else {
+                return SmsTriggerDecision(reason = SmsUpdateReason.TRIP_STARTED, progressPercent = progressPercent)
+            }
+        }
+
+        // 3. Reliable Route-Distance Milestones (50% Half-way, 25% Quarter-way — strictly once each!)
+        if (isDistanceReliable && progressPercent != null) {
+            if (progressPercent >= 50 && !hasSentHalfSms) {
+                // Consume 25% if somehow jumped straight past 50% so 25% never fires retroactively
+                if (!hasSentQuarterSms) {
+                    hasSentQuarterSms = true
+                }
+                if (sendOnHalfDistance) {
+                    return SmsTriggerDecision(
+                        reason = SmsUpdateReason.HALF_DISTANCE,
+                        progressPercent = progressPercent
+                    )
+                } else {
+                    hasSentHalfSms = true
+                    stateStore?.save(exportState(nowMillis))
+                }
+            } else if (progressPercent >= 25 && !hasSentQuarterSms) {
+                if (sendOnQuarterDistance) {
+                    return SmsTriggerDecision(
+                        reason = SmsUpdateReason.QUARTER_DISTANCE,
+                        progressPercent = progressPercent
+                    )
+                } else {
+                    hasSentQuarterSms = true
+                    stateStore?.save(exportState(nowMillis))
+                }
+            }
         }
 
         val currentExpectedArrivalMillis = estimatedMinutesRemaining?.let {
@@ -167,7 +249,7 @@ class SmsTriggerEngine(
             minDelayThresholdMinutes
         ).coerceAtLeast(3)
 
-        // 3. Real Delay Detection & Material Arrival-Time Shift (with strict deduplication)
+        // 4. Real Delay Detection & Material Arrival-Time Shift (with strict deduplication)
         val prevSentArrival = lastSentExpectedArrivalMillis
         val shiftFromLastSentMin = if (prevSentArrival != null && currentExpectedArrivalMillis != null) {
             ((currentExpectedArrivalMillis - prevSentArrival) / 60_000.0).roundToInt()
@@ -183,7 +265,7 @@ class SmsTriggerEngine(
         val delayCooldownPassed = lastDelaySmsAtMillis == 0L ||
             (nowMillis - lastDelaySmsAtMillis) >= minDelayCooldownMs
 
-        if (sendOnStatusChange && delayCooldownPassed) {
+        if (sendOnStatusChange && sendOnDelay && delayCooldownPassed) {
             val isFirstDelay = delaySmsCount == 0
             if (isFirstDelay) {
                 val hasGenuineTrafficDelay = trafficDelayTriggered && detectedDelayMinutes >= effectiveThreshold
@@ -198,11 +280,11 @@ class SmsTriggerEngine(
                         reason = SmsUpdateReason.TRAFFIC_DELAY,
                         delayMinutes = trueDelayMinutes,
                         previousArrivalClockMillis = prevSentArrival,
-                        etaShiftMinutes = shiftFromLastSentMin
+                        etaShiftMinutes = shiftFromLastSentMin,
+                        progressPercent = progressPercent
                     )
                 }
             } else {
-                // Already notified about a delay -> ONLY resend if arrival shifted materially AGAIN
                 val arrivalShiftedMateriallyAgain = etaChangeThresholdMinutes > 0 &&
                     prevSentArrival != null &&
                     currentExpectedArrivalMillis != null &&
@@ -220,13 +302,14 @@ class SmsTriggerEngine(
                         reason = SmsUpdateReason.TRAFFIC_DELAY,
                         delayMinutes = updatedDelayMinutes,
                         previousArrivalClockMillis = prevSentArrival,
-                        etaShiftMinutes = shiftFromLastSentMin
+                        etaShiftMinutes = shiftFromLastSentMin,
+                        progressPercent = progressPercent
                     )
                 }
             }
         }
 
-        // 4. Optional Distance-Based Progress Update (only if user explicitly enabled distanceStepMeters > 0)
+        // 5. Optional Distance-Based Progress Update (when explicitly enabled > 0)
         val prevLoc = lastSentLocation
         if (distanceStepMeters > 0 && prevLoc != null) {
             val traveled = GeoMath.distanceMeters(prevLoc, currentLocation)
@@ -235,7 +318,8 @@ class SmsTriggerEngine(
             if (traveled >= distanceStepMeters && distCooldownPassed) {
                 return SmsTriggerDecision(
                     reason = SmsUpdateReason.DISTANCE_PROGRESS,
-                    traveledSinceLastMeters = traveled
+                    traveledSinceLastMeters = traveled,
+                    progressPercent = progressPercent
                 )
             }
         }
@@ -244,7 +328,7 @@ class SmsTriggerEngine(
     }
 
     /**
-     * Call ONLY after [com.rafiqalmahatta.app.sms.SmsSendResult.Sent] confirms transmission.
+     * Call ONLY after delivery confirmation succeeds (or all failed recipients are safely queued).
      * Persists immediately to [stateStore] so app/service restarts never resend duplicates.
      */
     fun markSent(
@@ -268,6 +352,15 @@ class SmsTriggerEngine(
         when (reason) {
             SmsUpdateReason.TRIP_STARTED -> {
                 hasSentStartSms = true
+                lastDistanceSmsAtMillis = nowMillis
+            }
+            SmsUpdateReason.QUARTER_DISTANCE -> {
+                hasSentQuarterSms = true
+                lastDistanceSmsAtMillis = nowMillis
+            }
+            SmsUpdateReason.HALF_DISTANCE -> {
+                hasSentQuarterSms = true
+                hasSentHalfSms = true
                 lastDistanceSmsAtMillis = nowMillis
             }
             SmsUpdateReason.APPROACHING_DESTINATION -> {
@@ -295,10 +388,6 @@ class SmsTriggerEngine(
         stateStore?.save(exportState(nowMillis))
     }
 
-    /**
-     * Call when SMS delivery fails or cannot be confirmed (e.g. offline/no-service/modem error).
-     * Never marks the event as sent, while throttling immediate retry spam.
-     */
     fun markFailed(nowMillis: Long) {
         lastFailedAttemptAtMillis = nowMillis
     }
@@ -311,6 +400,7 @@ class SmsTriggerEngine(
         const val VERIFIED_ARRIVAL_IMMEDIATE_METERS = 65.0
         const val VERIFIED_ARRIVAL_SUSTAINED_METERS = 100.0
         const val MAX_ARRIVAL_SPEED_MPS = 5.5f
+        const val MAX_ARRIVAL_ACCURACY_METERS = 85f
         const val REQUIRED_ARRIVAL_FIXES = 2
     }
 }

@@ -28,6 +28,8 @@ import kotlin.math.abs
 
 enum class SmsUpdateReason {
     TRIP_STARTED,
+    QUARTER_DISTANCE,
+    HALF_DISTANCE,
     DISTANCE_PROGRESS,
     ETA_CLOCK_CHANGED,
     APPROACHING_DESTINATION,
@@ -58,117 +60,100 @@ interface SmsTransport {
 }
 
 /**
- * Configurable pools of natural, respectful, first-person message variants per trip event.
+ * Configurable pools of natural, respectful, first-person Modern Standard Arabic (العربية الفصحى)
+ * and English message templates per trip event.
  *
- * Each event randomly selects a tailored phrasing (avoiding back-to-back repeats) so messages
- * read naturally as if personally typed by the passenger — with no app name/signature, no formal
- * automated announcements, and no emojis or unnecessary decorations.
- *
- * Templates can be customized or extended in the future without touching trip tracking logic.
+ * Strictly written in first-person singular ("أنا / I") with:
+ * - Pure Modern Standard Arabic (الفصحى) — NO colloquial/Egyptian dialect.
+ * - NO app name or automated signature.
+ * - NO rigid bureaucratic phrases such as "نحيطكم علمًا".
+ * - NO emojis or unnecessary decorations.
+ * - Proper punctuation and live trip data placeholders.
  */
 data class TripMessageTemplates(
     val tripStartedArVariants: List<String> = listOf(
-        "بدأت رحلتي الآن، وأنا حاليًا في {current_location}.\n\n" +
-            "وجهتي هي {destination}، والمدة المتوقعة للوصول حوالي {estimated_duration}.\n\n" +
-            "هطمنك بأي مستجدات خلال الرحلة.",
-        "لسه متحرك دلوقتي من {current_location} ورايح {destination}.\n\n" +
-            "المتوقع أوصل خلال حوالي {estimated_duration}، وهبقى أطمنك أول بأول لو حصل أي جديد.",
-        "حبيت أطمنك إني بدأت مشواري الآن، وأنا حاليًا عند {current_location} في طريقي إلى {destination}.\n\n" +
-            "الطريق المفروض ياخد حوالي {estimated_duration}، وهبلغك لو حصل أي تغيير.",
-        "أنا اتحركت خلاص من {current_location} متجه إلى {destination}.\n\n" +
-            "الوقت التقريبي للوصول حوالي {estimated_duration}، وهتابع معاك لو في أي جديد في الطريق.",
-        "حبيت أعرفك إني بدأت طريقي الآن إلى {destination}، ومكاني حاليًا في {current_location}.\n\n" +
-            "إن شاء الله أوصل خلال حوالي {estimated_duration}، وهطمنك لو حصل أي مستجدات."
+        "بدأت رحلتي الآن، وأنا حاليًا في {current_location}، متجهًا إلى {destination}.\n\n" +
+            "المدة المتوقعة للوصول هي حوالي {estimated_duration}.\n\n" +
+            "سأحرص على إطلاعك على مستجدات الرحلة حتى أصل بسلام."
+    ),
+    val tripQuarterDistanceArVariants: List<String> = listOf(
+        "أود أن أطمئنك، فقد قطعت الآن نحو ربع المسافة في رحلتي إلى {destination}.\n\n" +
+            "موقعي الحالي هو {current_location}، والمدة المتبقية للوصول تُقدّر بحوالي {estimated_duration}.\n\n" +
+            "سأوافيك بالمزيد من التحديثات خلال الرحلة."
+    ),
+    val tripHalfDistanceArVariants: List<String> = listOf(
+        "أود أن أطمئنك، فقد قطعت الآن نحو نصف المسافة في رحلتي إلى {destination}.\n\n" +
+            "موقعي الحالي هو {current_location}، والمدة المتبقية للوصول تُقدّر بحوالي {estimated_duration}.\n\n" +
+            "الحمد لله، تسير الرحلة بخير، وسأخبرك عند حدوث أي مستجدات."
     ),
     val tripDelayedArVariants: List<String> = listOf(
-        "حبيت أطمنك إن حصل تأخير في رحلتي، وأنا حاليًا في {current_location}.\n\n" +
-            "مدة التأخير الحالية حوالي {delay_duration}، والوقت المتوقع لوصولي إلى {destination} هو {expected_arrival_time}.\n\n" +
-            "هبلغك بأي تغيير جديد في موعد الوصول.",
-        "معلش حصل شوية تأخير في الطريق وأنا حاليًا عند {current_location}.\n\n" +
-            "التأخير تقريبًا {delay_duration}، فالمتوقع أوصل {destination} على {expected_arrival_time}.\n\n" +
-            "لو الموعد اتغير تاني هبلغك على طول.",
-        "حبيت أعرفك إن الطريق فيه تأخير حوالي {delay_duration}، ومكاني حاليًا في {current_location}.\n\n" +
-            "المفروض أوصل إلى {destination} في حدود {expected_arrival_time}، وهطمنك لو حصل أي تعديل جديد.",
-        "في تأخير في رحلتي الآن وأنا موجود في {current_location}، ومدة التأخير حوالي {delay_duration}.\n\n" +
-            "الموعد المتوقع الجديد لوصولي إلى {destination} هو {expected_arrival_time}، وهبقى أتابع معاك.",
-        "الطريق أبطأ من المتوقع وأنا حاليًا في {current_location}، ففي تأخير حوالي {delay_duration}.\n\n" +
-            "إن شاء الله أوصل {destination} على {expected_arrival_time}، وهبلغك بأي تغيير جديد."
+        "أود إبلاغك بحدوث تأخير في رحلتي.\n\n" +
+            "موقعي الحالي هو {current_location}، وقد بلغت مدة التأخير {delay_duration}.\n\n" +
+            "ومن المتوقع وصولي إلى {destination} في {expected_arrival_time}.\n\n" +
+            "سأوافيك بأي تحديثات جديدة بشأن موعد الوصول."
     ),
     val tripArrivedArVariants: List<String> = listOf(
-        "وصلت الحمد لله بالسلامة إلى {destination}.\n\n" +
-            "حبيت أطمنك إن الرحلة انتهت ووصلت لوجهتي.",
-        "الحمد لله وصلت دلوقتي إلى {destination} على خير.\n\n" +
-            "حبيت أطمنك بس إني وصلت وخلصت المشوار.",
-        "بطمنك إني وصلت بالسلامة إلى {destination} الآن.\n\n" +
-            "الرحلة انتهت بخير والحمد لله.",
-        "وصلت خلاص إلى {destination} الحمد لله.\n\n" +
-            "حبيت أبلغك وأطمنك إن كل حاجة تمام ووصلت وجهتي.",
-        "أحب أطمنك إني وصلت الآن إلى {destination} بالسلامة والحمد لله.\n\n" +
-            "انتهت رحلتي على خير."
+        "الحمد لله، وصلت الآن بسلام إلى {destination}.\n\n" +
+            "انتهت رحلتي ووصلت إلى وجهتي بحمد الله.\n\n" +
+            "أردت أن أطمئنك بوصولي سالمًا."
     ),
     val tripDistanceProgressArVariants: List<String> = listOf(
-        "حبيت أطمنك إني في طريقي إلى {destination}، وأنا حاليًا في {current_location}.\n\n" +
-            "المتبقي للوصول حوالي {estimated_duration}، والمتوقع أوصل {expected_arrival_time}.",
-        "لسه في الطريق إلى {destination} ومعدي حاليًا عند {current_location}.\n\n" +
-            "فاضلي حوالي {estimated_duration} وأوصل بإذن الله على {expected_arrival_time}.",
-        "بطمنك إني قربت أكتر من {destination}، ومكاني دلوقتي في {current_location} ومتبقي حوالي {estimated_duration}."
+        "أود أن أطمئنك بأنني في طريقي إلى {destination}، وموقعي الحالي هو {current_location}.\n\n" +
+            "المدة المتبقية للوصول تُقدّر بحوالي {estimated_duration}، ومن المتوقع وصولي في {expected_arrival_time}."
     ),
     val tripApproachingArVariants: List<String> = listOf(
-        "قربت أوصل إلى {destination}، وأنا حاليًا في {current_location}، ومتبقي حوالي {estimated_duration}.",
-        "خلاص على وصول إلى {destination}، أنا دلوقتي عند {current_location} وفاضل حوالي {estimated_duration}."
+        "أقترب الآن من الوصول إلى {destination}، وموقعي الحالي هو {current_location}، والمدة المتبقية حوالي {estimated_duration}."
     ),
     val tripManualNowArVariants: List<String> = listOf(
-        "أنا حاليًا في {current_location} في طريقي إلى {destination}، والمتوقع أوصل {expected_arrival_time}.",
-        "حبيت أطمنك، مكاني دلوقتي عند {current_location} ورايح {destination}، وإن شاء الله أوصل {expected_arrival_time}."
+        "أود إطلاعك على موقعي الحالي، فأنا الآن في {current_location} في طريقي إلى {destination}، ومن المتوقع وصولي في {expected_arrival_time}."
     ),
     val testMessageAr: String =
-        "دي رسالة تجريبية للتأكد إن رسائل الاطمئنان أثناء رحلتي بتوصلك بشكل طبيعي.",
+        "هذه رسالة تجريبية للتأكد من وصول رسائل الاطمئنان إليك بشكل سليم خلال رحلتي.",
     val tripStartedEnVariants: List<String> = listOf(
-        "I have started my trip now, and I am currently at {current_location}.\n\n" +
-            "My destination is {destination}, and the estimated time to arrive is about {estimated_duration}.\n\n" +
-            "I will keep you updated along the way.",
-        "Just letting you know I am on my way to {destination} from {current_location}.\n\n" +
-            "It should take around {estimated_duration}. I will message you if anything changes.",
-        "I just headed out from {current_location} toward {destination}.\n\n" +
-            "Estimated travel time is about {estimated_duration}, and I will keep you posted."
+        "I have started my trip now and I am currently at {current_location}, heading to {destination}.\n\n" +
+            "The estimated travel time is about {estimated_duration}.\n\n" +
+            "I will keep you informed of any updates until I arrive safely."
+    ),
+    val tripQuarterDistanceEnVariants: List<String> = listOf(
+        "I wanted to reassure you that I have now covered about a quarter of my trip to {destination}.\n\n" +
+            "My current location is {current_location}, with about {estimated_duration} remaining.\n\n" +
+            "I will share more updates along the way."
+    ),
+    val tripHalfDistanceEnVariants: List<String> = listOf(
+        "I wanted to reassure you that I have now reached about halfway on my trip to {destination}.\n\n" +
+            "My current location is {current_location}, with about {estimated_duration} remaining.\n\n" +
+            "Everything is going well, and I will let you know if anything changes."
     ),
     val tripDelayedEnVariants: List<String> = listOf(
-        "Just letting you know my trip is delayed, and I am currently at {current_location}.\n\n" +
-            "The current delay is about {delay_duration}, and my expected arrival at {destination} is {expected_arrival_time}.\n\n" +
-            "I will let you know if the arrival time changes again.",
-        "Running a bit behind schedule near {current_location} with a delay of about {delay_duration}.\n\n" +
-            "I now expect to reach {destination} around {expected_arrival_time}, and I will update you if that shifts.",
-        "There is a delay of about {delay_duration} on my way to {destination}. I am currently at {current_location}.\n\n" +
-            "My updated arrival time is {expected_arrival_time}. I will keep you informed."
+        "I wanted to let you know there is a delay in my trip.\n\n" +
+            "My current location is {current_location}, and the delay is about {delay_duration}.\n\n" +
+            "I now expect to reach {destination} at {expected_arrival_time}.\n\n" +
+            "I will keep you updated if the arrival time changes again."
     ),
     val tripArrivedEnVariants: List<String> = listOf(
         "I have arrived safely at {destination}.\n\n" +
-            "Just letting you know the trip is over and I reached my destination.",
-        "Just letting you know I made it safely to {destination}.\n\n" +
-            "My trip is complete.",
-        "I just reached {destination} safely. Wanted to let you know everything went well."
+            "My trip is complete and I have reached my destination safely.\n\n" +
+            "I wanted to reassure you of my safe arrival."
     ),
     val tripDistanceProgressEnVariants: List<String> = listOf(
-        "Just checking in on my way to {destination}. I am currently at {current_location}.\n\n" +
-            "About {estimated_duration} left, expecting to arrive at {expected_arrival_time}.",
-        "Quick update: I am passing {current_location} heading to {destination}, about {estimated_duration} away."
+        "I am on my way to {destination}. My current location is {current_location}, with about {estimated_duration} remaining."
     ),
     val tripApproachingEnVariants: List<String> = listOf(
-        "I am getting close to {destination}. I am currently at {current_location}, about {estimated_duration} away."
+        "I am approaching {destination}. My current location is {current_location}, with about {estimated_duration} remaining."
     ),
     val tripManualNowEnVariants: List<String> = listOf(
         "I am currently at {current_location} on my way to {destination}, expecting to arrive at {expected_arrival_time}."
     ),
     val testMessageEn: String =
-        "This is a quick test message to make sure my trip updates reach you properly."
+        "This is a test message to confirm that my trip reassurance messages reach you properly."
 )
 
 /**
  * Pure-Kotlin SMS text formatter and phone validator (100% JVM unit-testable).
  *
- * Randomly picks a natural, human, first-person Arabic or English phrasing tailored to each event
- * strictly from real trip data (never hardcoded placeholders, never app branding, never emojis),
- * clearly distinguishing delay duration from remaining ETA.
+ * Formats natural, respectful, first-person Modern Standard Arabic (الفصحى) or English messages
+ * strictly from real trip data — never hardcoded placeholders, never app branding, never emojis —
+ * and cleanly distinguishes delay duration from remaining ETA and expected arrival clock time.
  */
 object AutoSmsFormatter {
 
@@ -222,7 +207,7 @@ object AutoSmsFormatter {
     }
 
     /**
-     * Formats duration in natural Arabic or English (supports both minutes and hours + minutes).
+     * Formats duration in clear Modern Standard Arabic or English (supporting hours + minutes).
      */
     fun formatDuration(minutes: Int, isArabic: Boolean): String {
         val safeMinutes = minutes.coerceAtLeast(0)
@@ -301,7 +286,7 @@ object AutoSmsFormatter {
             estimatedMinutesRemaining != null -> formatDuration(estimatedMinutesRemaining, isArabic)
             remainingDistanceMeters != null -> {
                 val dist = AnnouncementFormatter.formatDistance(remainingDistanceMeters, language)
-                if (isArabic) "مسافة $dist (تقدير الوقت غير متاح بدون إنترنت)" else "$dist away (live ETA unavailable offline)"
+                if (isArabic) "مسافة $dist (تقدير الوقت غير متاح دون اتصال)" else "$dist away (live ETA unavailable offline)"
             }
             else -> if (isArabic) "وقت قريب" else "a short time"
         }
@@ -312,9 +297,9 @@ object AutoSmsFormatter {
             if (isArabic) "الساعة $clock" else clock
         } else if (remainingDistanceMeters != null) {
             val dist = AnnouncementFormatter.formatDistance(remainingDistanceMeters, language)
-            if (isArabic) "غير محدد بدقة حاليًا (متبقي مسافة $dist)" else "not precisely available offline ($dist remaining)"
+            if (isArabic) "وقت غير محدد بدقة حاليًا (المسافة المتبقية $dist)" else "not precisely available offline ($dist remaining)"
         } else {
-            if (isArabic) "غير محدد حاليًا" else "unavailable right now"
+            if (isArabic) "وقت غير محدد حاليًا" else "unavailable right now"
         }
 
         // Strict separation: delayDuration comes ONLY from actual delay minutes (never remaining ETA!)
@@ -336,6 +321,18 @@ object AutoSmsFormatter {
             SmsUpdateReason.TRIP_STARTED -> pickVariant(
                 variants = if (isArabic) templates.tripStartedArVariants else templates.tripStartedEnVariants,
                 selectionKey = "start_$langTag",
+                random = random,
+                forcedIndex = forcedVariantIndex
+            )
+            SmsUpdateReason.QUARTER_DISTANCE -> pickVariant(
+                variants = if (isArabic) templates.tripQuarterDistanceArVariants else templates.tripQuarterDistanceEnVariants,
+                selectionKey = "quarter_$langTag",
+                random = random,
+                forcedIndex = forcedVariantIndex
+            )
+            SmsUpdateReason.HALF_DISTANCE -> pickVariant(
+                variants = if (isArabic) templates.tripHalfDistanceArVariants else templates.tripHalfDistanceEnVariants,
+                selectionKey = "half_$langTag",
                 random = random,
                 forcedIndex = forcedVariantIndex
             )

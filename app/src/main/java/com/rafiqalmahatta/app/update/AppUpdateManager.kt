@@ -23,7 +23,9 @@ data class AppReleaseInfo(
     val versionName: String,
     val apkUrl: String,
     val changelogAr: String = "",
-    val changelogEn: String = ""
+    val changelogEn: String = "",
+    val sha256: String = "",
+    val apkSizeBytes: Long = -1L
 )
 
 sealed interface AppUpdateState {
@@ -37,14 +39,21 @@ sealed interface AppUpdateState {
         val downloadedBytes: Long,
         val totalBytes: Long
     ) : AppUpdateState
-    data class ReadyToInstall(val apkFile: File, val release: AppReleaseInfo) : AppUpdateState
+    data class ReadyToInstall(
+        val apkFile: File,
+        val release: AppReleaseInfo,
+        val deferredForActiveTrip: Boolean = false
+    ) : AppUpdateState
     data class Error(val message: String) : AppUpdateState
 }
 
 /**
- * Pure-Kotlin version comparison & direct-download URL normalizer (JVM unit-testable).
+ * Pure-Kotlin version comparison, SHA-256 integrity verification, startup throttling,
+ * and direct-download URL normalizer (JVM unit-testable).
  */
 object AppUpdateParser {
+
+    const val DEFAULT_AUTO_CHECK_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L
 
     /**
      * Converts Google Drive sharing links (`/file/d/<ID>/view` or `?id=<ID>`) into direct HTTPS
@@ -81,7 +90,7 @@ object AppUpdateParser {
     }
 
     /**
-     * Returns true if [remoteVersionName] is strictly newer than [localVersionName] (e.g. "2.3.0" > "2.2.0").
+     * Returns true if [remoteVersionName] is strictly newer than [localVersionName] (e.g. "3.0.0" > "2.5.0").
      */
     fun isNewerSemanticVersion(remoteVersionName: String, localVersionName: String): Boolean {
         val remoteParts = remoteVersionName.trim().removePrefix("v").removePrefix("V")
@@ -108,14 +117,82 @@ object AppUpdateParser {
             header[2] == 0x03.toByte() &&
             header[3] == 0x04.toByte()
     }
+
+    /**
+     * Computes lowercase SHA-256 hex digest of an in-memory byte array.
+     */
+    fun computeSha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Computes lowercase SHA-256 hex digest of a file on disk using streaming I/O.
+     */
+    fun computeFileSha256Hex(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Verifies [file] against [expectedSha256Hex] (case-insensitive). Returns false if checksum
+     * does not match or file cannot be read.
+     */
+    fun verifyFileSha256(file: File, expectedSha256Hex: String): Boolean {
+        val cleanExpected = expectedSha256Hex.trim().lowercase()
+        if (cleanExpected.length != 64 || !cleanExpected.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return false
+        }
+        if (!file.exists() || !file.isFile) return false
+        return runCatching { computeFileSha256Hex(file) == cleanExpected }.getOrDefault(false)
+    }
+
+    /**
+     * Returns true when enough time has elapsed since the previous automatic startup check so
+     * app launch does not issue unnecessary repeated network requests.
+     */
+    fun shouldRunAutomaticStartupCheck(
+        lastCheckAtMillis: Long,
+        nowMillis: Long,
+        minIntervalMs: Long = DEFAULT_AUTO_CHECK_INTERVAL_MS
+    ): Boolean {
+        if (lastCheckAtMillis <= 0L) return true
+        return (nowMillis - lastCheckAtMillis) >= minIntervalMs
+    }
+
+    /**
+     * Prevents launching an installer while a trip is active or paused so live trip tracking
+     * and state are never disrupted mid-journey.
+     */
+    fun canInstallUpdateSafely(isTripActive: Boolean): Boolean = !isTripActive
+
+    fun formatFileSize(bytes: Long, isArabic: Boolean): String? {
+        if (bytes <= 0L) return null
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        return if (mb >= 1.0) {
+            val formatted = String.format(java.util.Locale.US, "%.1f", mb)
+            if (isArabic) "$formatted ميجابايت" else "$formatted MB"
+        } else {
+            val kb = (bytes / 1024L).coerceAtLeast(1L)
+            if (isArabic) "$kb كيلوبايت" else "$kb KB"
+        }
+    }
 }
 
 /**
  * In-app self-updater supporting:
- * 1. Built-in GitHub Releases API (`https://api.github.com/repos/<owner>/<repo>/releases/latest`) with zero URL setup.
- * 2. Custom JSON update manifests (`versionCode`, `versionName`, `apkUrl`, `changelogAr`, `changelogEn`).
- * 3. Direct APK links (including Google Drive direct links).
- * 4. Local APK installation via FileProvider without leaving the app or opening a browser.
+ * 1. Official GitHub `releases` branch JSON manifest (`versionCode`, `versionName`, `apkUrl`, `sha256`, `apkSizeBytes`, changelogs).
+ * 2. GitHub Releases API (`https://api.github.com/repos/<owner>/<repo>/releases/latest`).
+ * 3. Integrity verification: ZIP/APK magic header + SHA-256 digest + Android package-ID verification.
+ * 4. Local APK installation via FileProvider without deleting user data, settings, or contacts.
  */
 class AppUpdateManager(private val context: Context) {
 
@@ -124,6 +201,13 @@ class AppUpdateManager(private val context: Context) {
 
     fun resetState() {
         _state.value = AppUpdateState.Idle
+    }
+
+    fun markInstallDeferredForActiveTrip() {
+        val current = _state.value
+        if (current is AppUpdateState.ReadyToInstall) {
+            _state.value = current.copy(deferredForActiveTrip = true)
+        }
     }
 
     fun canRequestPackageInstalls(): Boolean {
@@ -153,9 +237,9 @@ class AppUpdateManager(private val context: Context) {
         if (url.isBlank()) {
             if (silentOnNoUpdateOrError) return _state.value
             val err = if (isArabic) {
-                "يرجى إضافة رابط ملف التحديثات (GitHub أو JSON أو رابط APK مباشر) في الخانة أعلاه، أو اختر تثبيت ملف APK من جهازك."
+                "تعذر التحقق من وجود تحديثات حاليًا. يمكنك متابعة استخدام التطبيق بصورة طبيعية."
             } else {
-                "Please enter an update feed URL (GitHub Releases, JSON manifest, or direct APK link) above, or install a local APK."
+                "Unable to check for updates right now. You can continue using the app normally."
             }
             _state.value = AppUpdateState.Error(err)
             return _state.value
@@ -172,7 +256,7 @@ class AppUpdateManager(private val context: Context) {
                 versionCode = BuildConfig.VERSION_CODE + 1,
                 versionName = if (isArabic) "تحديث مباشر (APK)" else "Direct APK Update",
                 apkUrl = normalizedUrl,
-                changelogAr = "تحديث جاهز للتحميل والتثبيت المباشر من الرابط المحدد.",
+                changelogAr = "تحديث جاهز للتحميل والتثبيت المباشر.",
                 changelogEn = "Direct APK update ready to download and install."
             )
             _state.value = AppUpdateState.UpdateAvailable(release)
@@ -185,8 +269,8 @@ class AppUpdateManager(private val context: Context) {
                 val code = conn.responseCode
                 if (code == 404 && normalizedUrl.contains("api.github.com", ignoreCase = true)) {
                     error(
-                        if (isArabic) "لا توجد إصدارات منشورة على GitHub بعد."
-                        else "No published releases found on GitHub yet."
+                        if (isArabic) "لا توجد إصدارات منشورة بعد."
+                        else "No published releases found yet."
                     )
                 }
                 if (code !in 200..299) {
@@ -218,8 +302,8 @@ class AppUpdateManager(private val context: Context) {
                 }
                 if (!body.startsWith("{")) {
                     error(
-                        if (isArabic) "الرابط لم يُرجع ملف تحديث JSON صالحاً. تأكد أن المستودع أو الرابط عام."
-                        else "URL did not return valid JSON update metadata. Make sure the repository or link is public."
+                        if (isArabic) "مصدر التحديثات لم يُرجع بيانات صالحة."
+                        else "Update feed did not return valid JSON metadata."
                     )
                 }
                 parseReleaseJson(body)
@@ -237,37 +321,38 @@ class AppUpdateManager(private val context: Context) {
                 if (isNewer && release.apkUrl.isNotBlank()) {
                     AppUpdateState.UpdateAvailable(release)
                 } else if (silentOnNoUpdateOrError) {
-                    _state.value
+                    AppUpdateState.UpToDate(BuildConfig.VERSION_NAME)
                 } else {
                     AppUpdateState.UpToDate(BuildConfig.VERSION_NAME)
                 }
             },
-            onFailure = { err ->
+            onFailure = { _ ->
                 if (silentOnNoUpdateOrError) {
                     _state.value
                 } else {
                     AppUpdateState.Error(
                         if (isArabic) {
-                            "تعذّر التحقق من التحديثات: ${err.message ?: "خطأ في الاتصال"}"
+                            "تعذر التحقق من وجود تحديثات حاليًا. يمكنك متابعة استخدام التطبيق بصورة طبيعية."
                         } else {
-                            "Update check failed: ${err.message ?: "Network error"}"
+                            "Unable to check for updates right now. You can continue using the app normally."
                         }
                     )
                 }
             }
         )
-        _state.value = resolvedState
+        if (!silentOnNoUpdateOrError || resolvedState is AppUpdateState.UpdateAvailable) {
+            _state.value = resolvedState
+        }
         return resolvedState
     }
 
     suspend fun downloadAndPrepareApk(release: AppReleaseInfo, isArabic: Boolean): AppUpdateState {
         var downloadUrl = AppUpdateParser.normalizeDownloadUrl(release.apkUrl)
-        _state.value = AppUpdateState.Downloading(release, 0, 0L, -1L)
+        _state.value = AppUpdateState.Downloading(release, 0, 0L, release.apkSizeBytes)
 
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-                // Clean old cached APKs to preserve phone storage
                 updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
 
                 val safeName = release.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -277,15 +362,14 @@ class AppUpdateManager(private val context: Context) {
                 if (conn.responseCode !in 200..299) {
                     error("HTTP ${conn.responseCode}")
                 }
-                // Handle Google Drive virus-scan HTML interstitial for large (>20MB) public APKs
                 if (conn.contentType.orEmpty().contains("text/html", ignoreCase = true)) {
                     val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val confirmedUrl = extractDriveConfirmUrl(downloadUrl, html)
                         ?: error(
                             if (isArabic) {
-                                "الرابط يتطلب تسجيل دخول أو لم تتم مشاركته كرابط عام. فعّل خيار «أي شخص لديه الرابط» على Google Drive ثم حاول مجدداً."
+                                "الرابط غير متاح للتنزيل المباشر."
                             } else {
-                                "Link requires sign-in or is private. Enable 'Anyone with the link' on Google Drive and retry."
+                                "Link is not available for direct download."
                             }
                         )
                     conn.disconnect()
@@ -295,7 +379,7 @@ class AppUpdateManager(private val context: Context) {
                         error("HTTP ${conn.responseCode}")
                     }
                 }
-                val totalBytes = conn.contentLengthLong
+                val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
                 var downloaded = 0L
                 val buffer = ByteArray(16 * 1024)
                 var headerChecked = false
@@ -311,9 +395,9 @@ class AppUpdateManager(private val context: Context) {
                                     targetFile.delete()
                                     error(
                                         if (isArabic) {
-                                            "الملف الذي تم تنزيله ليس ملف APK صالحاً (تأكد أن الرابط عام ولا يتطلب تسجيل دخول)."
+                                            "الملف الذي تم تنزيله ليس حزمة تطبيق صالحة."
                                         } else {
-                                            "Downloaded file is not a valid APK (ensure link is public)."
+                                            "Downloaded file is not a valid APK package."
                                         }
                                     )
                                 }
@@ -331,16 +415,45 @@ class AppUpdateManager(private val context: Context) {
                 }
                 if (downloaded < 50_000L) {
                     targetFile.delete()
+                    error(if (isArabic) "ملف التحديث غير مكتمل." else "Downloaded APK is incomplete.")
+                }
+
+                // Verify SHA-256 checksum when supplied by the trusted release manifest
+                if (release.sha256.isNotBlank()) {
+                    val okHash = AppUpdateParser.verifyFileSha256(targetFile, release.sha256)
+                    if (!okHash) {
+                        targetFile.delete()
+                        error(
+                            if (isArabic) {
+                                "فشل التحقق من سلامة ملف التحديث (عدم تطابق البصمة الرقمية SHA-256)."
+                            } else {
+                                "Update integrity check failed (SHA-256 checksum mismatch)."
+                            }
+                        )
+                    }
+                }
+
+                // Verify package identifier matches this installed application before allowing install
+                val archiveInfo = runCatching {
+                    context.packageManager.getPackageArchiveInfo(targetFile.absolutePath, 0)
+                }.getOrNull()
+                if (archiveInfo == null || archiveInfo.packageName != context.packageName) {
+                    targetFile.delete()
                     error(
-                        if (isArabic) "ملف التحديث غير مكتمل." else "Downloaded APK is incomplete."
+                        if (isArabic) {
+                            "تعذّر التحقق من هوية حزمة التحديث؛ تم إلغاء التثبيت حفاظًا على أمان التطبيق."
+                        } else {
+                            "Could not verify APK package identity; installation aborted for safety."
+                        }
                     )
                 }
+
                 targetFile
             }
         }
 
         _state.value = result.fold(
-            onSuccess = { apkFile -> AppUpdateState.ReadyToInstall(apkFile, release) },
+            onSuccess = { apkFile -> AppUpdateState.ReadyToInstall(apkFile, release, deferredForActiveTrip = false) },
             onFailure = { err ->
                 AppUpdateState.Error(
                     if (isArabic) {
@@ -381,6 +494,17 @@ class AppUpdateManager(private val context: Context) {
                         }
                     }
                 } ?: error("Cannot open APK file")
+
+                val archiveInfo = runCatching {
+                    context.packageManager.getPackageArchiveInfo(targetFile.absolutePath, 0)
+                }.getOrNull()
+                if (archiveInfo == null || archiveInfo.packageName != context.packageName) {
+                    targetFile.delete()
+                    error(
+                        if (isArabic) "ملف APK المختار لا يخص تطبيق رفيق المحطة."
+                        else "Selected APK does not match this application package."
+                    )
+                }
                 targetFile
             }
         }
@@ -392,7 +516,8 @@ class AppUpdateManager(private val context: Context) {
                     release = AppReleaseInfo(
                         versionCode = BuildConfig.VERSION_CODE + 1,
                         versionName = if (isArabic) "ملف محلي" else "Local APK",
-                        apkUrl = uri.toString()
+                        apkUrl = uri.toString(),
+                        apkSizeBytes = apkFile.length()
                     )
                 )
             },
@@ -433,6 +558,7 @@ class AppUpdateManager(private val context: Context) {
             val tag = root.optString("tag_name").trim().removePrefix("v").removePrefix("V")
             val assets = root.optJSONArray("assets")
             var apkUrl = ""
+            var assetSize = -1L
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
@@ -440,6 +566,7 @@ class AppUpdateManager(private val context: Context) {
                     val dl = asset.optString("browser_download_url")
                     if (name.endsWith(".apk") && dl.isNotBlank()) {
                         apkUrl = dl
+                        assetSize = asset.optLong("size", -1L)
                         break
                     }
                 }
@@ -454,7 +581,8 @@ class AppUpdateManager(private val context: Context) {
                 versionName = tag.ifBlank { BuildConfig.VERSION_NAME },
                 apkUrl = apkUrl,
                 changelogAr = notes,
-                changelogEn = notes
+                changelogEn = notes,
+                apkSizeBytes = assetSize
             )
         }
 
@@ -470,7 +598,9 @@ class AppUpdateManager(private val context: Context) {
             versionName = versionName.ifBlank { "v$versionCode" },
             apkUrl = apkUrl,
             changelogAr = root.optString("changelogAr").trim().ifBlank { root.optString("changelog").trim() },
-            changelogEn = root.optString("changelogEn").trim().ifBlank { root.optString("changelog").trim() }
+            changelogEn = root.optString("changelogEn").trim().ifBlank { root.optString("changelog").trim() },
+            sha256 = root.optString("sha256").trim(),
+            apkSizeBytes = root.optLong("apkSizeBytes", -1L)
         )
     }
 

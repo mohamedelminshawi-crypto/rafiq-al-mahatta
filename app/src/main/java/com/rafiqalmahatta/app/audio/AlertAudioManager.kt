@@ -325,6 +325,101 @@ class AlertAudioManager(context: Context) {
     }
 
     /**
+     * Plays the bundled calm ~1s CC0 trip-start sound effect (`R.raw.trip_start_chime`) first,
+     * waits for it to finish completely, and only then speaks the trip-start announcement via TTS.
+     *
+     * Any playback failure is safely caught so it NEVER blocks starting or tracking a trip.
+     */
+    suspend fun playTripStartChimeThenSpeak(
+        message: String,
+        channel: AlertAudioChannel,
+        language: AppLanguage,
+        playStartSoundEffect: Boolean,
+        speakAnnouncement: Boolean,
+        effectsVolumePercent: Float = 0.85f,
+        speechRate: Float = 1.0f,
+        pitch: Float = 1.0f,
+        ttsEnginePackage: String? = null,
+        volumeMode: AppVolumeMode = AppVolumeMode.FOLLOW_SYSTEM,
+        customVolumePercent: Float = 0.90f,
+        onChimeFinished: (() -> Unit)? = null
+    ) = playbackMutex.withLock {
+        if (!playStartSoundEffect && !speakAnnouncement) return@withLock
+        stopRequested.set(false)
+        if (speakAnnouncement) {
+            runCatching { ensureTtsEngine(ttsEnginePackage) }
+        }
+
+        val wakeLock = acquireShortWakeLock(20_000L)
+        val effectAttrs = buildAudioAttributes(channel, isSpeech = false)
+        val speechAttrs = buildAudioAttributes(channel, isSpeech = true)
+        val focusRequest = buildAudioFocusRequest(speechAttrs)
+        val clampedEffectGain = effectsVolumePercent.coerceIn(0.10f, 1.0f)
+
+        runCatching { audioManager.requestAudioFocus(focusRequest) }
+        try {
+            withConfiguredVolume(channel, volumeMode, customVolumePercent) { softwareGain ->
+                if (playStartSoundEffect && !stopRequested.get() && currentCoroutineContext().isActive) {
+                    runCatching {
+                        val effectiveGain = (softwareGain * clampedEffectGain).coerceIn(0.10f, 1.0f)
+                        playRawResource(R.raw.trip_start_chime, effectAttrs, effectiveGain)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Trip start sound effect failed safely; continuing to speech", err)
+                    }
+                    onChimeFinished?.invoke()
+                    if (speakAnnouncement && !stopRequested.get() && currentCoroutineContext().isActive) {
+                        delay(150L)
+                    }
+                }
+
+                if (speakAnnouncement && message.isNotBlank() && !stopRequested.get() && currentCoroutineContext().isActive) {
+                    runCatching {
+                        speakAndAwait(
+                            text = message,
+                            language = language,
+                            speechAttributes = speechAttrs,
+                            channel = channel,
+                            speechRate = speechRate,
+                            pitch = pitch,
+                            softwareGain = softwareGain
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Trip start TTS failed safely", err)
+                    }
+                }
+            }
+        } finally {
+            runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
+            releaseWakeLockSafely(wakeLock)
+        }
+    }
+
+    /**
+     * Previews ONLY the calm ~1-second trip-start chime from Settings.
+     */
+    suspend fun previewTripStartSoundEffect(
+        channel: AlertAudioChannel,
+        effectsVolumePercent: Float = 0.85f,
+        volumeMode: AppVolumeMode = AppVolumeMode.FOLLOW_SYSTEM,
+        customVolumePercent: Float = 0.90f
+    ) = playbackMutex.withLock {
+        stopRequested.set(false)
+        val wakeLock = acquireShortWakeLock(5_000L)
+        val attributes = buildAudioAttributes(channel, isSpeech = false)
+        val focusRequest = buildAudioFocusRequest(attributes)
+        runCatching { audioManager.requestAudioFocus(focusRequest) }
+        try {
+            withConfiguredVolume(channel, volumeMode, customVolumePercent) { softwareGain ->
+                val effectiveGain = (softwareGain * effectsVolumePercent.coerceIn(0.10f, 1.0f)).coerceIn(0.10f, 1.0f)
+                runCatching { playRawResource(R.raw.trip_start_chime, attributes, effectiveGain) }
+            }
+        } finally {
+            runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
+            releaseWakeLockSafely(wakeLock)
+        }
+    }
+
+    /**
      * Plays ONLY the selected optional danger wake-up alarm sound for quick testing in Settings / TripSetup.
      */
     suspend fun previewDangerAlarm(

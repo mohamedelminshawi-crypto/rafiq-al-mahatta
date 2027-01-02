@@ -33,6 +33,7 @@ class AppContainer(context: Context) {
     val savedPlaceRepository = SavedPlaceRepository(database.savedPlaceDao())
     val alertPreferencesRepository = AlertPreferencesRepository(database.alertPreferencesDao())
     val tripHistoryRepository = TripHistoryRepository(database.tripHistoryDao())
+    val tripContactRepository = com.rafiqalmahatta.app.data.repository.TripContactRepository(database.tripContactDao())
     val activeTripRepository = ActiveTripRepository()
 
     val deviceLocationFetcher = DeviceLocationFetcher(appContext)
@@ -83,6 +84,8 @@ class AppContainer(context: Context) {
     val autoSmsManager = com.rafiqalmahatta.app.sms.AutoSmsManager(appContext)
     val tripSmsStateStore: com.rafiqalmahatta.app.sms.TripSmsStateStore =
         com.rafiqalmahatta.app.sms.SharedPreferencesTripSmsStateStore(appContext)
+    val pendingSmsQueue: com.rafiqalmahatta.app.sms.PendingSmsQueue =
+        com.rafiqalmahatta.app.sms.SharedPreferencesPendingSmsQueue(appContext)
     val appUpdateManager = com.rafiqalmahatta.app.update.AppUpdateManager(appContext)
 
     private fun isNetworkConnected(): Boolean {

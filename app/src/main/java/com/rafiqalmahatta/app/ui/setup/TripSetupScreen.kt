@@ -68,6 +68,8 @@ fun TripSetupScreen(
     isArabic: Boolean,
     place: SavedPlace,
     defaultPreferences: AlertPreferences,
+    isTripAlreadyActive: Boolean = false,
+    enabledContactsCount: Int = 0,
     isTestingAudio: Boolean,
     isTestingInternalChime: Boolean,
     onTestInternalChime: (AlertAudioChannel) -> Unit,
@@ -77,6 +79,7 @@ fun TripSetupScreen(
     onStartTripConfirmed: (TripConfig) -> Unit
 ) {
     val context = LocalContext.current
+    var showActiveTripGuardDialog by remember { mutableStateOf(false) }
 
     var leadTimeMinutes by remember(place) { mutableIntStateOf(place.defaultLeadTimeMinutes.coerceIn(1, 60)) }
     var preAlertEnabled by remember(defaultPreferences) { mutableStateOf(defaultPreferences.preAlertEnabled) }
@@ -93,8 +96,9 @@ fun TripSetupScreen(
     var offlineRadiusMeters by remember(place) { mutableIntStateOf(place.defaultOfflineRadiusMeters) }
     var periodicEnabled by remember(defaultPreferences) { mutableStateOf(defaultPreferences.periodicAnnouncementEnabled) }
     var periodicIntervalMinutes by remember(defaultPreferences) { mutableIntStateOf(defaultPreferences.periodicAnnouncementIntervalMinutes) }
-    var autoSmsEnabled by remember(defaultPreferences) {
-        mutableStateOf(defaultPreferences.autoSmsEnabled && defaultPreferences.smsContactPhone.isNotBlank())
+    val hasAnyRecipient = enabledContactsCount > 0 || defaultPreferences.smsContactPhone.isNotBlank()
+    var autoSmsEnabled by remember(defaultPreferences, enabledContactsCount) {
+        mutableStateOf(defaultPreferences.autoSmsEnabled && hasAnyRecipient)
     }
     var trafficAlertsEnabled by remember(defaultPreferences) { mutableStateOf(defaultPreferences.trafficDelayAlertsEnabled) }
     var simulatedDemo by remember { mutableStateOf(false) }
@@ -571,29 +575,30 @@ fun TripSetupScreen(
                 onCheckedChange = { trafficAlertsEnabled = it }
             )
 
-            val hasSmsNumber = defaultPreferences.smsContactPhone.isNotBlank()
-            val smsRecipientLabel = defaultPreferences.smsContactName.ifBlank { defaultPreferences.smsContactPhone }
+            val hasSmsNumber = enabledContactsCount > 0 || defaultPreferences.smsContactPhone.isNotBlank()
+            val smsRecipientLabel = if (enabledContactsCount > 1) {
+                localized(isArabic, "$enabledContactsCount جهات اتصال مفعّلة", "$enabledContactsCount enabled contacts")
+            } else {
+                defaultPreferences.smsContactName.ifBlank {
+                    defaultPreferences.smsContactPhone.ifBlank {
+                        localized(isArabic, "جهة اتصال واحدة مفعّلة", "1 enabled contact")
+                    }
+                }
+            }
             AccessibleToggleRow(
                 isArabic = isArabic,
                 title = localized(isArabic, "إرسال رسائل SMS تلقائية بالموقع والوصول", "Auto-Send Location & ETA SMS"),
                 subtitle = if (hasSmsNumber) {
-                    val distDesc = if (defaultPreferences.smsDistanceStepMeters > 0) {
-                        AnnouncementFormatter.formatDistance(
-                            defaultPreferences.smsDistanceStepMeters.toDouble(),
-                            if (isArabic) com.rafiqalmahatta.app.domain.model.AppLanguage.ARABIC
-                            else com.rafiqalmahatta.app.domain.model.AppLanguage.ENGLISH
-                        )
-                    } else null
                     localized(
                         isArabic,
-                        "إلى $smsRecipientLabel • ${if (distDesc != null) "كل $distDesc، " else ""}فور تغيّر موعد الوصول، وعند الوصول",
-                        "To $smsRecipientLabel • ${if (distDesc != null) "Every $distDesc, " else ""}on ETA shift & arrival"
+                        "إلى $smsRecipientLabel • عند بدء الرحلة وربع ونصف المسافة والتأخير والوصول",
+                        "To $smsRecipientLabel • On start, 25%, 50%, delay & arrival"
                     )
                 } else {
                     localized(
                         isArabic,
-                        "يمكنك إضافة جهة الاتصال الآن من الإعدادات أو مباشرة من شاشة الرحلة النشطة",
-                        "Add a contact in Settings or right inside the Active Trip screen"
+                        "يمكنك إضافة جهات الاتصال من إعدادات التنبيهات أو مباشرة من شاشة الرحلة",
+                        "Add contacts in Alert Settings or right inside the Trip screen"
                     )
                 },
                 checked = autoSmsEnabled && hasSmsNumber,
@@ -654,6 +659,15 @@ fun TripSetupScreen(
                     smsDistanceStepMeters = defaultPreferences.smsDistanceStepMeters,
                     smsEtaChangeThresholdMinutes = defaultPreferences.smsEtaChangeThresholdMinutes,
                     smsOnStatusChange = defaultPreferences.smsOnStatusChange,
+                    smsSendOnTripStart = defaultPreferences.smsSendOnTripStart,
+                    smsSendOnQuarterDistance = defaultPreferences.smsSendOnQuarterDistance,
+                    smsSendOnHalfDistance = defaultPreferences.smsSendOnHalfDistance,
+                    smsSendOnDelay = defaultPreferences.smsSendOnDelay,
+                    smsSendOnArrival = defaultPreferences.smsSendOnArrival,
+                    tripStartSoundEnabled = defaultPreferences.tripStartSoundEnabled,
+                    stageVoiceAnnouncementsEnabled = defaultPreferences.stageVoiceAnnouncementsEnabled,
+                    effectsVolumePercent = defaultPreferences.effectsVolumePercent,
+                    autoCloseOnArrival = defaultPreferences.autoStopAfterArrival,
                     trafficDelayAlertsEnabled = trafficAlertsEnabled,
                     trafficDelayThresholdMinutes = defaultPreferences.trafficDelayThresholdMinutes,
                     isSimulatedDemo = isDemo
@@ -665,10 +679,14 @@ fun TripSetupScreen(
                 text = if (simulatedDemo) {
                     localized(isArabic, "ابدأ محاكاة المسار الآن", "Start Simulated Route Now")
                 } else {
-                    localized(isArabic, "ابدأ الرحلة الآن", "Start Trip")
+                    localized(isArabic, "بدء الرحلة", "Start Trip")
                 },
                 icon = Icons.Default.PlayArrow,
                 onClick = {
+                    if (isTripAlreadyActive) {
+                        showActiveTripGuardDialog = true
+                        return@AccessiblePrimaryButton
+                    }
                     val config = buildTripConfig(simulatedDemo)
                     if (simulatedDemo || nextMissingPermissionStage(context) == PermissionStage.READY) {
                         onStartTripConfirmed(config)
@@ -684,7 +702,11 @@ fun TripSetupScreen(
             if (!simulatedDemo) {
                 OutlinedButton(
                     onClick = {
-                        onStartTripConfirmed(buildTripConfig(true))
+                        if (isTripAlreadyActive) {
+                            showActiveTripGuardDialog = true
+                        } else {
+                            onStartTripConfirmed(buildTripConfig(true))
+                        }
                     },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -702,6 +724,35 @@ fun TripSetupScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showActiveTripGuardDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showActiveTripGuardDialog = false },
+            title = {
+                Text(
+                    text = localized(isArabic, "توجد رحلة نشطة حاليًا", "A Trip Is Already Active"),
+                    style = MaterialTheme.typography.headlineSmall
+                )
+            },
+            text = {
+                Text(
+                    text = localized(
+                        isArabic,
+                        "لا يمكن بدء رحلة جديدة أثناء وجود رحلة نشطة أو متوقفة مؤقتًا. يرجى إنهاء الرحلة الحالية أولًا.",
+                        "You cannot start a new trip while another trip is active or paused. Please end the current trip first."
+                    ),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showActiveTripGuardDialog = false }
+                ) {
+                    Text(localized(isArabic, "حسنًا", "OK"))
+                }
+            }
+        )
     }
 
     if (showPermissionDialog && pendingTripConfig != null) {

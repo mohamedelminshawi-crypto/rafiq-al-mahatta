@@ -13,15 +13,17 @@ import com.rafiqalmahatta.app.domain.model.PlaceCategory
     entities = [
         SavedPlaceEntity::class,
         TripHistoryEntity::class,
-        AlertPreferencesEntity::class
+        AlertPreferencesEntity::class,
+        TripContactEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class RafiqDatabase : RoomDatabase() {
     abstract fun savedPlaceDao(): SavedPlaceDao
     abstract fun tripHistoryDao(): TripHistoryDao
     abstract fun alertPreferencesDao(): AlertPreferencesDao
+    abstract fun tripContactDao(): TripContactDao
 
     suspend fun seedInitialDataIfEmpty() {
         if (alertPreferencesDao().getOnce() == null) {
@@ -144,13 +146,62 @@ abstract class RafiqDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Multi-contact table
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trip_contacts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `phoneNumber` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                // Preserve any previously configured single SMS contact automatically!
+                db.execSQL(
+                    """
+                    INSERT INTO `trip_contacts` (`name`, `phoneNumber`, `isEnabled`, `createdAtMillis`)
+                    SELECT CASE WHEN TRIM(smsContactName) != '' THEN TRIM(smsContactName) ELSE TRIM(smsContactPhone) END,
+                           TRIM(smsContactPhone),
+                           1,
+                           strftime('%s','now') * 1000
+                    FROM `alert_preferences`
+                    WHERE TRIM(smsContactPhone) != ''
+                    """.trimIndent()
+                )
+
+                // 2. Trip history departure & distance summary columns
+                db.execSQL("ALTER TABLE trip_history ADD COLUMN departureName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trip_history ADD COLUMN totalDistanceMeters REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE trip_history ADD COLUMN traveledDistanceMeters REAL NOT NULL DEFAULT 0.0")
+
+                // 3. Per-event SMS, start audio, stage voice, effects volume & auto-updater preferences
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN smsSendOnTripStart INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN smsSendOnQuarterDistance INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN smsSendOnHalfDistance INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN smsSendOnDelay INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN smsSendOnArrival INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN tripStartSoundEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN stageVoiceAnnouncementsEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN effectsVolumePercent REAL NOT NULL DEFAULT 0.85")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN autoCheckUpdatesOnLaunch INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN autoDownloadUpdates INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN updateNotificationsEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN lastUpdateCheckAtMillis INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE alert_preferences ADD COLUMN lastUpdateCheckSummary TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun create(context: Context): RafiqDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 RafiqDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .fallbackToDestructiveMigration()
                 .build()
     }

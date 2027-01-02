@@ -1,6 +1,7 @@
 <resources>
     <style name="Theme.RafiqAlMahatta" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#0D1B2A</item>
-        <item name="android:navigationBarColor">#0D1B2A</item>
+        <item name="android:statusBarColor">#0C2039</item>
+        <item name="android:navigationBarColor">#0C2039</item>
+        <item name="android:windowBackground">#0C2039</item>
     </style>
 </resources>

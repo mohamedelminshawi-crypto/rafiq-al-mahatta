@@ -75,8 +75,10 @@ class TripTrackingService : LifecycleService() {
 
     private var triggerEngine: AlertTriggerEngine? = null
     private var trafficDetector: TrafficDelayDetector? = null
+    private var routeProgressTracker: com.rafiqalmahatta.app.domain.engine.RouteProgressTracker? = null
     private var smsTriggerEngine: com.rafiqalmahatta.app.domain.engine.SmsTriggerEngine? = null
     private var currentConfig: TripConfig? = null
+    private var currentTripSessionKey: String = ""
     private var tripStartedAtMillis: Long = 0L
     private var currentPollingIntervalMs: Long = 10_000L
     private var simulationJob: Job? = null
@@ -84,13 +86,23 @@ class TripTrackingService : LifecycleService() {
     private var forceOfflineSimulation: Boolean = false
     private var lastPlaceResolveMillis: Long = 0L
     private var cachedCurrentPlaceName: String? = null
+    private var departureStationName: String? = null
 
     private var liveAutoSmsEnabled: Boolean = false
+    private var isTripPaused: Boolean = false
+    private var hasPlayedTripStartSequence: Boolean = false
+    private var hasSpokenQuarter25: Boolean = false
+    private var hasSpokenHalf50: Boolean = false
+    private var hasCompletedArrivalSequence: Boolean = false
+    private var hasRecordedHistoryForCurrentTrip: Boolean = false
+    private var lastSimulatedStep: Int = 0
+    private var lastQueueDrainAtMillis: Long = 0L
 
     private var lastAccurateLocationMillis: Long = 0L
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
+            if (isTripPaused) return
             val location = result.locations
                 .filter { it.latitude != 0.0 || it.longitude != 0.0 }
                 .minByOrNull { if (it.hasAccuracy() && it.accuracy > 0f) it.accuracy else 999f }
@@ -111,7 +123,8 @@ class TripTrackingService : LifecycleService() {
             lifecycleScope.launch {
                 handleLocationUpdate(
                     point = GeoPoint(location.latitude, location.longitude),
-                    speedMps = speed
+                    speedMps = speed,
+                    accuracyMeters = accuracy
                 )
             }
         }
@@ -136,6 +149,8 @@ class TripTrackingService : LifecycleService() {
                     stopSelf()
                 }
             }
+            ACTION_PAUSE_TRIP -> handlePauseTrip()
+            ACTION_RESUME_TRIP -> handleResumeTrip()
             ACTION_SNOOZE -> handleSnooze()
             ACTION_SILENCE_ALERT -> handleSilenceCurrentAlert()
             ACTION_STOP_TRIP -> stopTrackingTrip(completedSuccessfully = false)
@@ -177,6 +192,20 @@ class TripTrackingService : LifecycleService() {
     }
 
     private fun startTrackingTrip(config: TripConfig) {
+        // Prevent starting a new trip while another trip is still active or paused
+        if (currentConfig != null && !hasCompletedArrivalSequence) {
+            lifecycleScope.launch {
+                val prefs = container.alertPreferencesRepository.getCurrent()
+                val msg = if (AnnouncementFormatter.isArabic(prefs.language)) {
+                    "توجد رحلة نشطة حاليًا. يرجى إنهاء الرحلة الحالية قبل بدء رحلة جديدة."
+                } else {
+                    "A trip is already active. Please end the current trip before starting a new one."
+                }
+                container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+            }
+            return
+        }
+
         stopLocationUpdatesOnly()
         simulationJob?.cancel()
         cancelActiveAlertAudio()
@@ -184,8 +213,17 @@ class TripTrackingService : LifecycleService() {
         currentConfig = config
         tripStartedAtMillis = System.currentTimeMillis()
         forceOfflineSimulation = false
+        isTripPaused = false
+        hasPlayedTripStartSequence = false
+        hasSpokenQuarter25 = false
+        hasSpokenHalf50 = false
+        hasCompletedArrivalSequence = false
+        hasRecordedHistoryForCurrentTrip = false
+        lastSimulatedStep = 0
+        lastQueueDrainAtMillis = 0L
         lastPlaceResolveMillis = 0L
         cachedCurrentPlaceName = null
+        departureStationName = null
         liveAutoSmsEnabled = config.autoSmsEnabled
         container.offlineRouteEtaProvider.simulateOffline = false
 
@@ -197,15 +235,17 @@ class TripTrackingService : LifecycleService() {
         trafficDetector = TrafficDelayDetector(
             delayThresholdMinutes = config.trafficDelayThresholdMinutes.coerceIn(2, 20)
         )
+        routeProgressTracker = com.rafiqalmahatta.app.domain.engine.RouteProgressTracker()
+
         val destKeyLat = String.format(java.util.Locale.US, "%.4f", config.destination.latitude)
         val destKeyLng = String.format(java.util.Locale.US, "%.4f", config.destination.longitude)
-        val tripSessionKey = if (config.isSimulatedDemo) {
+        currentTripSessionKey = if (config.isSimulatedDemo) {
             "demo_${config.destination.id}_${tripStartedAtMillis}"
         } else {
             "trip_${config.destination.id}_${destKeyLat}_${destKeyLng}"
         }
         smsTriggerEngine = com.rafiqalmahatta.app.domain.engine.SmsTriggerEngine(
-            tripKey = tripSessionKey,
+            tripKey = currentTripSessionKey,
             destinationName = config.destination.name,
             distanceStepMeters = if (config.isSimulatedDemo && config.smsDistanceStepMeters > 0) {
                 config.smsDistanceStepMeters.coerceAtMost(1_500)
@@ -215,6 +255,11 @@ class TripTrackingService : LifecycleService() {
             etaChangeThresholdMinutes = config.smsEtaChangeThresholdMinutes,
             minDelayThresholdMinutes = config.trafficDelayThresholdMinutes.coerceIn(3, 20),
             sendOnStatusChange = config.smsOnStatusChange,
+            sendOnTripStart = config.smsSendOnTripStart,
+            sendOnQuarterDistance = config.smsSendOnQuarterDistance,
+            sendOnHalfDistance = config.smsSendOnHalfDistance,
+            sendOnDelay = config.smsSendOnDelay,
+            sendOnArrival = config.smsSendOnArrival,
             minDistanceCooldownMs = if (config.isSimulatedDemo) 8_000L else 60_000L,
             minDelayCooldownMs = if (config.isSimulatedDemo) 8_000L else 5 * 60_000L,
             failedRetryCooldownMs = if (config.isSimulatedDemo) 10_000L else 60_000L,
@@ -224,12 +269,14 @@ class TripTrackingService : LifecycleService() {
         val initialSnapshot = TripSnapshot(
             config = config,
             startedAtMillis = tripStartedAtMillis,
+            lifecycleStatus = com.rafiqalmahatta.app.domain.model.TripLifecycleStatus.ACTIVE,
             trackingMode = TrackingMode.ONLINE_ETA,
             pollingIntervalMs = currentPollingIntervalMs,
             statusNote = if (config.isSimulatedDemo) "وضع المحاكاة التجريبي نشط" else null,
             periodicAnnouncementEnabled = config.periodicAnnouncementEnabled,
             periodicAnnouncementIntervalMinutes = config.periodicAnnouncementIntervalMinutes,
-            autoSmsEnabled = liveAutoSmsEnabled
+            autoSmsEnabled = liveAutoSmsEnabled,
+            pendingRetrySmsCount = container.pendingSmsQueue.getAll().size
         )
         container.activeTripRepository.setActive(initialSnapshot)
 
@@ -264,59 +311,127 @@ class TripTrackingService : LifecycleService() {
 
         lifecycleScope.launch {
             container.savedPlaceRepository.markUsed(config.destination.id, tripStartedAtMillis)
-            val prefs = container.alertPreferencesRepository.getCurrent()
-            val arabic = AnnouncementFormatter.isArabic(prefs.language)
-            val startMsg = if (arabic) {
-                if (config.isSimulatedDemo) {
-                    "بدأت محاكاة المسار إلى ${config.destination.name} حتى الوصول."
-                } else {
-                    "بدأت الرحلة إلى ${config.destination.name}. سيتم تنبيهك قبل ${AnnouncementFormatter.formatMinutesArabic(config.leadTimeMinutes)} من الوصول."
-                }
-            } else {
-                if (config.isSimulatedDemo) {
-                    "Started simulated route to ${config.destination.name} until arrival."
-                } else {
-                    "Trip started to ${config.destination.name}. You will be alerted ${config.leadTimeMinutes} minutes before arrival."
-                }
+            val enabledRecipients = resolveEnabledSmsRecipients(config)
+            container.activeTripRepository.updateSnapshot {
+                it.copy(enabledContactsCount = enabledRecipients.size)
             }
-            container.activeTripRepository.emitAccessibilityAnnouncement(startMsg)
+            // Fallback start audio if no GPS fix arrives within 3.5 seconds so user gets immediate feedback
+            delay(3_500L)
+            if (!hasPlayedTripStartSequence && currentConfig != null && !isTripPaused && !hasCompletedArrivalSequence) {
+                hasPlayedTripStartSequence = true
+                val activeSnap = (container.activeTripRepository.tripState.value as? TripState.Active)?.snapshot
+                launchTripStartAudioSequence(
+                    config = config,
+                    currentPlaceName = activeSnap?.currentPlaceName ?: cachedCurrentPlaceName,
+                    estimatedMinutesRemaining = activeSnap?.estimatedMinutesRemaining,
+                    prefs = container.alertPreferencesRepository.getCurrent()
+                )
+            }
         }
 
         if (config.isSimulatedDemo) {
-            startSimulatedApproach(config)
+            startSimulatedApproach(config, startFromStep = 0)
         } else {
             requestLocationUpdates(currentPollingIntervalMs)
             registerDestinationGeofence(config)
         }
     }
 
-    private fun startSimulatedApproach(config: TripConfig) {
+    private fun handlePauseTrip() {
+        val config = currentConfig ?: return
+        if (isTripPaused || hasCompletedArrivalSequence) return
+        isTripPaused = true
+        stopLocationUpdatesOnly()
+        simulationJob?.cancel()
+        simulationJob = null
+        cancelActiveAlertAudio()
+
+        container.activeTripRepository.updateSnapshot { prev ->
+            prev.copy(
+                lifecycleStatus = com.rafiqalmahatta.app.domain.model.TripLifecycleStatus.PAUSED,
+                statusNote = "الرحلة متوقفة مؤقتًا"
+            )
+        }
+        val state = container.activeTripRepository.tripState.value
+        if (state is TripState.Active) {
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(state.snapshot))
+        }
+        lifecycleScope.launch {
+            val prefs = container.alertPreferencesRepository.getCurrent()
+            val msg = if (AnnouncementFormatter.isArabic(prefs.language)) {
+                "تم إيقاف متابعة الرحلة إلى ${config.destination.name} مؤقتًا."
+            } else {
+                "Trip tracking to ${config.destination.name} paused."
+            }
+            container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+        }
+    }
+
+    private fun handleResumeTrip() {
+        val config = currentConfig ?: return
+        if (!isTripPaused || hasCompletedArrivalSequence) return
+        isTripPaused = false
+
+        container.activeTripRepository.updateSnapshot { prev ->
+            prev.copy(
+                lifecycleStatus = com.rafiqalmahatta.app.domain.model.TripLifecycleStatus.ACTIVE,
+                statusNote = if (config.isSimulatedDemo) "وضع المحاكاة التجريبي نشط" else null
+            )
+        }
+        val state = container.activeTripRepository.tripState.value
+        if (state is TripState.Active) {
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(state.snapshot))
+        }
+        if (config.isSimulatedDemo) {
+            startSimulatedApproach(config, startFromStep = lastSimulatedStep)
+        } else {
+            requestLocationUpdates(currentPollingIntervalMs)
+        }
+        lifecycleScope.launch {
+            val prefs = container.alertPreferencesRepository.getCurrent()
+            val msg = if (AnnouncementFormatter.isArabic(prefs.language)) {
+                "تم استئناف متابعة الرحلة إلى ${config.destination.name}."
+            } else {
+                "Resumed trip tracking to ${config.destination.name}."
+            }
+            container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+        }
+    }
+
+    private fun startSimulatedApproach(config: TripConfig, startFromStep: Int = 0) {
+        simulationJob?.cancel()
         simulationJob = lifecycleScope.launch {
             val dest = config.destination.location
             val simulatedSpeedMps = 10.0f
             val targetStartMinutes = maxOf(config.leadTimeMinutes + 3, 8).coerceAtMost(25)
-            // Straight-line meters so that roadFactor (1.22) / speed ~= targetStartMinutes
             val straightMeters = (targetStartMinutes * 60.0 * simulatedSpeedMps) / 1.22
             val latDelta = (straightMeters * 0.78) / 111_320.0
             val lngDelta = (straightMeters * 0.62) / (111_320.0 * kotlin.math.cos(Math.toRadians(dest.latitude)).coerceAtLeast(0.2))
             val start = GeoPoint(dest.latitude - latDelta, dest.longitude - lngDelta)
             val totalSteps = 32
-            for (step in 0..totalSteps) {
-                if (!isActive) break
+            for (step in startFromStep.coerceIn(0, totalSteps)..totalSteps) {
+                if (!isActive || isTripPaused || hasCompletedArrivalSequence) break
+                lastSimulatedStep = step
                 val fraction = step.toDouble() / totalSteps.toDouble()
                 val simulatedPoint = GeoMath.interpolate(start, dest, fraction)
                 handleLocationUpdate(
                     point = simulatedPoint,
-                    speedMps = if (step == totalSteps) 0f else simulatedSpeedMps
+                    speedMps = if (step == totalSteps) 0f else simulatedSpeedMps,
+                    accuracyMeters = 10f
                 )
-                if (step < totalSteps) {
+                if (step < totalSteps && !hasCompletedArrivalSequence) {
                     delay(1_800L)
                 }
             }
         }
     }
 
-    private suspend fun handleLocationUpdate(point: GeoPoint, speedMps: Float?) {
+    private suspend fun handleLocationUpdate(
+        point: GeoPoint,
+        speedMps: Float?,
+        accuracyMeters: Float? = null
+    ) {
+        if (isTripPaused || hasCompletedArrivalSequence) return
         val config = currentConfig ?: return
         val engine = triggerEngine ?: return
         val now = System.currentTimeMillis()
@@ -345,6 +460,13 @@ class TripTrackingService : LifecycleService() {
                 currentSpeedMps = speedMps
             )
         }
+
+        val routeProgress = routeProgressTracker?.update(
+            currentLocation = point,
+            etaResult = etaResult,
+            nowMillis = now,
+            accuracyMeters = accuracyMeters
+        )
 
         val eval = engine.evaluate(
             currentLocation = point,
@@ -378,6 +500,21 @@ class TripTrackingService : LifecycleService() {
             if (!resolved.isNullOrBlank()) {
                 cachedCurrentPlaceName = resolved
             }
+        }
+
+        if (departureStationName == null) {
+            departureStationName = cachedCurrentPlaceName?.takeIf { it.isNotBlank() }
+        }
+
+        // --- Trip-Start Calm Sound Effect -> Spoken Announcement Sequence (strictly once on first fix) ---
+        if (!hasPlayedTripStartSequence) {
+            hasPlayedTripStartSequence = true
+            launchTripStartAudioSequence(
+                config = config,
+                currentPlaceName = cachedCurrentPlaceName,
+                estimatedMinutesRemaining = eval.estimatedMinutesRemaining,
+                prefs = prefs
+            )
         }
 
         val arabic = AnnouncementFormatter.isArabic(prefs.language)
@@ -420,12 +557,20 @@ class TripTrackingService : LifecycleService() {
             }
         } else null
 
+        val enabledRecipients = resolveEnabledSmsRecipients(config)
+        val pendingRetryCount = container.pendingSmsQueue.getAll().size
+
         container.activeTripRepository.updateSnapshot { previous ->
+            val effectiveRemaining = routeProgress?.remainingRouteDistanceMeters ?: eval.remainingDistanceMeters
             previous.copy(
+                departureStationName = departureStationName ?: previous.departureStationName,
                 currentLocation = point,
                 currentPlaceName = cachedCurrentPlaceName,
-                initialDistanceMeters = previous.initialDistanceMeters ?: eval.remainingDistanceMeters.takeIf { it > 0.0 },
-                remainingDistanceMeters = eval.remainingDistanceMeters,
+                initialDistanceMeters = previous.initialDistanceMeters ?: effectiveRemaining.takeIf { it > 0.0 },
+                totalRouteDistanceMeters = routeProgress?.totalRouteDistanceMeters ?: previous.totalRouteDistanceMeters,
+                traveledDistanceMeters = routeProgress?.traveledDistanceMeters ?: previous.traveledDistanceMeters,
+                remainingDistanceMeters = effectiveRemaining,
+                progressPercent = routeProgress?.progressPercent ?: previous.progressPercent,
                 estimatedMinutesRemaining = eval.estimatedMinutesRemaining,
                 trackingMode = eval.trackingMode,
                 currentSpeedMps = speedMps,
@@ -438,6 +583,8 @@ class TripTrackingService : LifecycleService() {
                 periodicAnnouncementIntervalMinutes = engine.currentPeriodicIntervalMinutes,
                 lastPeriodicAnnouncementMillis = engine.lastPeriodicSpokenAtMillis,
                 autoSmsEnabled = liveAutoSmsEnabled,
+                enabledContactsCount = enabledRecipients.size,
+                pendingRetrySmsCount = pendingRetryCount,
                 trafficStatus = trafficCondition,
                 trafficDelayMinutes = trafficDelayMin,
                 trafficStatusNote = trafficNote
@@ -454,13 +601,50 @@ class TripTrackingService : LifecycleService() {
             requestLocationUpdates(currentPollingIntervalMs)
         }
 
-        // --- Automated personal SMS updates via SmsTriggerEngine (Start, Material Delay, Verified Arrival) ---
-        val isTripCurrentlyActive = currentConfig != null && latestState is TripState.Active
-        if (isTripCurrentlyActive && liveAutoSmsEnabled && config.smsContactPhone.isNotBlank()) {
-            val straightDistance = GeoMath.distanceMeters(point, config.destination.location)
+        // --- Periodically drain pending failed SMS queue safely (idempotent) ---
+        if (pendingRetryCount > 0 && (now - lastQueueDrainAtMillis) >= 45_000L) {
+            lastQueueDrainAtMillis = now
+            val drainResult = container.pendingSmsQueue.drainDue(now, container.autoSmsManager)
+            if (drainResult.confirmedKeys.isNotEmpty()) {
+                drainResult.confirmedKeys.forEach { key ->
+                    smsTriggerEngine?.recordRecipientConfirmed(key, now)
+                }
+                container.activeTripRepository.updateSnapshot { prev ->
+                    prev.copy(
+                        smsSentCount = prev.smsSentCount + drainResult.confirmedKeys.size,
+                        pendingRetrySmsCount = drainResult.remainingCount,
+                        lastSmsSentAtMillis = now
+                    )
+                }
+            }
+        }
+
+        // --- Verified Arrival Check & Automatic Trip Completion + Auto-Close ---
+        val straightDistance = GeoMath.distanceMeters(point, config.destination.location)
+        val verifiedArrival = smsTriggerEngine?.isVerifiedArrival(
+            straightDistanceMeters = straightDistance,
+            newAlerts = eval.newAlerts,
+            speedMps = speedMps,
+            accuracyMeters = accuracyMeters
+        ) == true
+
+        if (verifiedArrival) {
+            handleVerifiedArrivalCompletion(
+                config = config,
+                point = point,
+                routeProgress = routeProgress,
+                nowMillis = now,
+                prefs = prefs
+            )
+            return
+        }
+
+        // --- Automated Modern Standard Arabic SMS updates (Start, 25%, 50%, Material Delay) ---
+        val isTripCurrentlyActive = currentConfig != null && latestState is TripState.Active && !isTripPaused && !hasCompletedArrivalSequence
+        if (isTripCurrentlyActive && liveAutoSmsEnabled && enabledRecipients.isNotEmpty()) {
             val smsDecision = smsTriggerEngine?.evaluate(
                 currentLocation = point,
-                remainingDistanceMeters = eval.remainingDistanceMeters,
+                remainingDistanceMeters = routeProgress?.remainingRouteDistanceMeters ?: eval.remainingDistanceMeters,
                 estimatedMinutesRemaining = eval.estimatedMinutesRemaining,
                 newAlerts = eval.newAlerts,
                 trafficDelayTriggered = (trafficEval != null && trafficEval.shouldAnnounceAlert && !trafficEval.isRecoveryAnnouncement),
@@ -468,6 +652,9 @@ class TripTrackingService : LifecycleService() {
                 detectedDelayMinutes = trafficDelayMin,
                 straightDistanceMeters = straightDistance,
                 speedMps = speedMps,
+                accuracyMeters = accuracyMeters,
+                progressPercent = routeProgress?.progressPercent,
+                isDistanceReliable = routeProgress?.isDistanceReliable == true,
                 isTripActive = true,
                 hasResolvedRealLocation = true
             )
@@ -481,19 +668,54 @@ class TripTrackingService : LifecycleService() {
             }
         }
 
+        // --- Independent Stage Voice Announcements (25% Quarter & 50% Halfway) ---
+        val progressPct = routeProgress?.progressPercent
+        val reliableProgress = routeProgress?.isDistanceReliable == true && progressPct != null
+        var spokeStageMilestone = false
+        if (reliableProgress && progressPct != null && config.stageVoiceAnnouncementsEnabled && activeAlertJob?.isActive != true) {
+            if (progressPct >= 50 && !hasSpokenHalf50) {
+                hasSpokenQuarter25 = true
+                hasSpokenHalf50 = true
+                spokeStageMilestone = true
+                val spoken = AnnouncementFormatter.formatHalfDistanceVoiceAnnouncement(
+                    currentPlaceName = cachedCurrentPlaceName,
+                    destinationName = config.destination.name,
+                    estimatedMinutesRemaining = eval.estimatedMinutesRemaining,
+                    language = prefs.language
+                )
+                lifecycleScope.launch {
+                    dispatchStageVoiceAnnouncement(spoken, config, prefs)
+                }
+            } else if (progressPct >= 25 && !hasSpokenQuarter25) {
+                hasSpokenQuarter25 = true
+                spokeStageMilestone = true
+                val spoken = AnnouncementFormatter.formatQuarterDistanceVoiceAnnouncement(
+                    currentPlaceName = cachedCurrentPlaceName,
+                    destinationName = config.destination.name,
+                    estimatedMinutesRemaining = eval.estimatedMinutesRemaining,
+                    language = prefs.language
+                )
+                lifecycleScope.launch {
+                    dispatchStageVoiceAnnouncement(spoken, config, prefs)
+                }
+            }
+        }
+
         if (eval.newAlerts.isNotEmpty()) {
             // Dispatch the highest-priority alert asynchronously so GPS/simulation loop stays responsive
             val primaryEvent = eval.newAlerts.last()
             launchRepeatingAlertFeedback(primaryEvent, config)
-        } else if (trafficEval != null && trafficEval.shouldAnnounceAlert && trafficEval.spokenMessage != null && activeAlertJob?.isActive != true) {
-            lifecycleScope.launch {
-                dispatchTrafficDelaySpeech(
-                    message = trafficEval.spokenMessage,
-                    isRecovery = trafficEval.isRecoveryAnnouncement,
-                    config = config
-                )
+        } else if (!spokeStageMilestone && trafficEval != null && trafficEval.shouldAnnounceAlert && trafficEval.spokenMessage != null && activeAlertJob?.isActive != true) {
+            if (config.stageVoiceAnnouncementsEnabled) {
+                lifecycleScope.launch {
+                    dispatchTrafficDelaySpeech(
+                        message = trafficEval.spokenMessage,
+                        isRecovery = trafficEval.isRecoveryAnnouncement,
+                        config = config
+                    )
+                }
             }
-        } else if (eval.shouldSpeakPeriodicLocation && activeAlertJob?.isActive != true) {
+        } else if (!spokeStageMilestone && eval.shouldSpeakPeriodicLocation && activeAlertJob?.isActive != true) {
             val spokenPlace = cachedCurrentPlaceName ?: if (arabic) "في الطريق" else "On route"
             lifecycleScope.launch {
                 dispatchPeriodicLocationSpeech(
@@ -504,6 +726,196 @@ class TripTrackingService : LifecycleService() {
                     config = config
                 )
             }
+        }
+    }
+
+    private fun launchTripStartAudioSequence(
+        config: TripConfig,
+        currentPlaceName: String?,
+        estimatedMinutesRemaining: Int?,
+        prefs: com.rafiqalmahatta.app.domain.model.AlertPreferences
+    ) {
+        val playSound = config.tripStartSoundEnabled && prefs.tripStartSoundEnabled
+        val speakVoice = config.stageVoiceAnnouncementsEnabled && prefs.stageVoiceAnnouncementsEnabled
+        if (!playSound && !speakVoice) return
+
+        val spokenText = AnnouncementFormatter.formatTripStartVoiceAnnouncement(
+            currentPlaceName = currentPlaceName,
+            destinationName = config.destination.name,
+            estimatedMinutesRemaining = estimatedMinutesRemaining,
+            language = prefs.language
+        )
+        lifecycleScope.launch {
+            runCatching {
+                container.alertAudioManager.playTripStartChimeThenSpeak(
+                    message = spokenText,
+                    channel = config.audioChannel,
+                    language = prefs.language,
+                    playStartSoundEffect = playSound,
+                    speakAnnouncement = speakVoice,
+                    effectsVolumePercent = config.effectsVolumePercent,
+                    speechRate = prefs.ttsSpeechRate,
+                    pitch = prefs.ttsPitch,
+                    ttsEnginePackage = prefs.ttsEnginePackage,
+                    volumeMode = prefs.volumeMode,
+                    customVolumePercent = prefs.customVolumePercent
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Trip start audio sequence failed safely without affecting trip tracking", err)
+            }
+        }
+    }
+
+    private suspend fun dispatchStageVoiceAnnouncement(
+        message: String,
+        config: TripConfig,
+        prefs: com.rafiqalmahatta.app.domain.model.AlertPreferences
+    ) {
+        container.activeTripRepository.emitAccessibilityAnnouncement(message)
+        container.alertAudioManager.playProximityAlert(
+            message = message,
+            channel = config.audioChannel,
+            soundOption = AlertSoundOption.CHIME_GENTLE,
+            language = prefs.language,
+            speechRate = prefs.ttsSpeechRate,
+            pitch = prefs.ttsPitch,
+            playChimeFirst = true,
+            ttsEnginePackage = prefs.ttsEnginePackage,
+            volumeMode = prefs.volumeMode,
+            customVolumePercent = prefs.customVolumePercent
+        )
+    }
+
+    private suspend fun handleVerifiedArrivalCompletion(
+        config: TripConfig,
+        point: GeoPoint,
+        routeProgress: com.rafiqalmahatta.app.domain.engine.RouteProgressSnapshot?,
+        nowMillis: Long,
+        prefs: com.rafiqalmahatta.app.domain.model.AlertPreferences
+    ) {
+        if (hasCompletedArrivalSequence) return
+        hasCompletedArrivalSequence = true
+
+        // 1. Stop GPS polling, geofencing, simulation, and any looping wake-up alarms immediately
+        simulationJob?.cancel()
+        simulationJob = null
+        stopLocationUpdatesOnly()
+        removeDestinationGeofence()
+        cancelActiveAlertAudio()
+
+        // 2. Mark trip status as COMPLETED & record arrival timestamp before closing screen
+        container.activeTripRepository.updateSnapshot { prev ->
+            prev.copy(
+                lifecycleStatus = com.rafiqalmahatta.app.domain.model.TripLifecycleStatus.COMPLETED,
+                currentLocation = point,
+                currentPlaceName = config.destination.name,
+                remainingDistanceMeters = 0.0,
+                progressPercent = 100,
+                estimatedMinutesRemaining = 0,
+                completedAtMillis = nowMillis,
+                lastUpdatedMillis = nowMillis,
+                statusNote = "اكتملت الرحلة بنجاح"
+            )
+        }
+
+        // 3. Persist trip summary & distance into history BEFORE closing the trip screen
+        val activeSnapshot = (container.activeTripRepository.tripState.value as? TripState.Active)?.snapshot
+        if (activeSnapshot != null && !hasRecordedHistoryForCurrentTrip) {
+            hasRecordedHistoryForCurrentTrip = true
+            val totalDist = routeProgress?.totalRouteDistanceMeters
+                ?: activeSnapshot.totalRouteDistanceMeters
+                ?: activeSnapshot.initialDistanceMeters
+                ?: 0.0
+            val traveledDist = maxOf(
+                routeProgress?.traveledDistanceMeters ?: activeSnapshot.traveledDistanceMeters,
+                totalDist
+            )
+            container.tripHistoryRepository.record(
+                TripHistoryEntry(
+                    departureName = departureStationName ?: activeSnapshot.departureStationName.orEmpty(),
+                    destinationName = config.destination.name,
+                    destinationLat = config.destination.latitude,
+                    destinationLng = config.destination.longitude,
+                    startedAtMillis = activeSnapshot.startedAtMillis,
+                    endedAtMillis = nowMillis,
+                    completedSuccessfully = true,
+                    trackingModeUsed = activeSnapshot.trackingMode,
+                    alertsTriggeredCount = activeSnapshot.firedAlerts.size + 1,
+                    totalDistanceMeters = totalDist,
+                    traveledDistanceMeters = traveledDist
+                )
+            )
+        }
+
+        // 4. Send Arrival SMS to all enabled contacts (any failure is safely queued without blocking completion!)
+        if (liveAutoSmsEnabled && config.smsSendOnArrival) {
+            runCatching {
+                sendStatusSmsIfConfigured(
+                    reason = SmsUpdateReason.ARRIVED,
+                    forceManual = false,
+                    speakIndividualConfirmation = false
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Arrival SMS dispatch threw safely; proceeding with completion", err)
+            }
+        }
+
+        // 5. Play arrival vibration + spoken completion/auto-close announcement
+        val arrivalVoiceText = AnnouncementFormatter.formatArrivalAutoCloseVoiceAnnouncement(prefs.language)
+        container.activeTripRepository.emitAccessibilityAnnouncement(arrivalVoiceText)
+        container.hapticManager.vibrateForAlert(AlertStage.ARRIVAL, config.vibrationPattern)
+
+        if (config.stageVoiceAnnouncementsEnabled && prefs.stageVoiceAnnouncementsEnabled) {
+            runCatching {
+                container.alertAudioManager.playProximityAlert(
+                    message = arrivalVoiceText,
+                    channel = config.audioChannel,
+                    soundOption = config.alertSound,
+                    language = prefs.language,
+                    speechRate = prefs.ttsSpeechRate,
+                    pitch = prefs.ttsPitch,
+                    playChimeFirst = true,
+                    customSoundUri = config.customSoundUri ?: prefs.customSoundUri,
+                    ttsEnginePackage = prefs.ttsEnginePackage,
+                    volumeMode = prefs.volumeMode,
+                    customVolumePercent = prefs.customVolumePercent
+                )
+            }
+        }
+
+        // 6. Cleanly shut down service & emit strictly one auto-close event to return to Home
+        smsTriggerEngine?.clearPersistedState()
+        smsTriggerEngine = null
+        routeProgressTracker = null
+        currentConfig = null
+        triggerEngine = null
+        trafficDetector = null
+        isTripPaused = false
+        container.activeTripRepository.setIdle()
+        if (config.autoCloseOnArrival) {
+            container.activeTripRepository.emitTripAutoClosed(config.destination.name)
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private suspend fun resolveEnabledSmsRecipients(config: TripConfig): List<com.rafiqalmahatta.app.domain.model.TripContact> {
+        val allSaved = container.tripContactRepository.getAllOnce()
+        if (allSaved.isNotEmpty()) {
+            return allSaved.filter { it.isEnabled && it.phoneNumber.isNotBlank() }
+        }
+        val legacyPhone = config.smsContactPhone.trim()
+        return if (legacyPhone.isNotBlank()) {
+            listOf(
+                com.rafiqalmahatta.app.domain.model.TripContact(
+                    id = -1L,
+                    name = config.smsContactName.trim(),
+                    phoneNumber = legacyPhone,
+                    isEnabled = true
+                )
+            )
+        } else {
+            emptyList()
         }
     }
 
@@ -559,7 +971,8 @@ class TripTrackingService : LifecycleService() {
                 estimatedMinutesRemaining = newEta
             )
         }
-        if (liveAutoSmsEnabled && config.smsContactPhone.isNotBlank()) {
+        val recipients = resolveEnabledSmsRecipients(config)
+        if (liveAutoSmsEnabled && recipients.isNotEmpty() && config.smsSendOnDelay) {
             sendStatusSmsIfConfigured(
                 reason = SmsUpdateReason.TRAFFIC_DELAY,
                 delayMinutesOverride = 7,
@@ -567,8 +980,10 @@ class TripTrackingService : LifecycleService() {
                 etaShiftMinutes = 7
             )
         }
-        eval.spokenMessage?.let { msg ->
-            dispatchTrafficDelaySpeech(msg, isRecovery = false, config = config)
+        if (config.stageVoiceAnnouncementsEnabled) {
+            eval.spokenMessage?.let { msg ->
+                dispatchTrafficDelaySpeech(msg, isRecovery = false, config = config)
+            }
         }
     }
 
@@ -635,23 +1050,24 @@ class TripTrackingService : LifecycleService() {
         forceManual: Boolean = false,
         delayMinutesOverride: Int? = null,
         previousArrivalClockMillis: Long? = null,
-        etaShiftMinutes: Int = 0
+        etaShiftMinutes: Int = 0,
+        speakIndividualConfirmation: Boolean = true
     ) {
         // Never send any automatic or trip SMS outside an active trip
         val config = currentConfig ?: return
         val activeState = container.activeTripRepository.tripState.value as? TripState.Active ?: return
         val snapshot = activeState.snapshot
 
-        val phone = config.smsContactPhone.trim()
         val prefs = container.alertPreferencesRepository.getCurrent()
         val arabic = AnnouncementFormatter.isArabic(prefs.language)
+        val recipients = resolveEnabledSmsRecipients(config)
 
-        if (phone.isBlank()) {
+        if (recipients.isEmpty()) {
             if (forceManual) {
                 val msg = if (arabic) {
-                    "لم يتم تحديد رقم جهة اتصال لرسائل SMS."
+                    "لا توجد جهات اتصال مفعّلة لاستقبال رسائل الرحلة."
                 } else {
-                    "No SMS contact number is configured."
+                    "No enabled contacts are configured for trip SMS."
                 }
                 container.activeTripRepository.emitAccessibilityAnnouncement(msg)
             }
@@ -679,116 +1095,169 @@ class TripTrackingService : LifecycleService() {
             nowMillis = now
         )
 
-        val result = container.autoSmsManager.sendSmsConfirmed(phone, smsBody)
-        val recipientLabel = config.smsContactName.takeIf { it.isNotBlank() } ?: phone
-        when (result) {
-            is SmsSendResult.Sent -> {
-                smsTriggerEngine?.markSent(
-                    reason = reason,
-                    location = snapshot.currentLocation,
-                    estimatedMinutesRemaining = snapshot.estimatedMinutesRemaining,
-                    nowMillis = now,
-                    delayMinutesSent = effectiveDelayMinutes
-                )
-                val simLabelAr = result.usedSimSlot?.let { slot ->
-                    if (slot == 1) " عبر الشريحة الأولى" else " عبر الشريحة $slot"
-                }.orEmpty()
-                val simLabelEn = result.usedSimSlot?.let { " via SIM $it" }.orEmpty()
-                val spokenConfirmation = when (reason) {
-                    SmsUpdateReason.TRIP_STARTED -> if (arabic) {
-                        "تم إرسال رسالة بدء الرحلة إلى $recipientLabel$simLabelAr."
+        var confirmedCount = 0
+        var queuedCount = 0
+        var lastUsedSimSlot: Int? = null
+        var lastErrorMsg: String? = null
+        var blockedByOem = false
+        val confirmedNames = mutableListOf<String>()
+
+        for (contact in recipients) {
+            val normalizedPhone = contact.phoneNumber.trim()
+            if (normalizedPhone.isBlank()) continue
+            val eventRecipientKey = if (forceManual) {
+                "${currentTripSessionKey}:MANUAL:${now}:${normalizedPhone}"
+            } else {
+                "${currentTripSessionKey}:${reason.name}:${effectiveDelayMinutes}:${normalizedPhone}"
+            }
+            if (!forceManual && smsTriggerEngine?.hasSentToRecipient(eventRecipientKey) == true) {
+                continue
+            }
+
+            val result = container.autoSmsManager.sendSmsConfirmed(normalizedPhone, smsBody)
+            val label = contact.name.ifBlank { normalizedPhone }
+            when (result) {
+                is SmsSendResult.Sent -> {
+                    confirmedCount++
+                    lastUsedSimSlot = result.usedSimSlot ?: lastUsedSimSlot
+                    confirmedNames += label
+                    smsTriggerEngine?.recordRecipientConfirmed(eventRecipientKey, now)
+                }
+                SmsSendResult.MissingPermission -> {
+                    lastErrorMsg = if (arabic) {
+                        "تعذّر إرسال SMS: يرجى منح إذن إرسال الرسائل النصية."
                     } else {
-                        "Trip start message sent to $recipientLabel$simLabelEn."
-                    }
-                    SmsUpdateReason.TRAFFIC_DELAY,
-                    SmsUpdateReason.ETA_CLOCK_CHANGED -> if (arabic) {
-                        "تم إرسال رسالة التأخير إلى $recipientLabel$simLabelAr."
-                    } else {
-                        "Delay update message sent to $recipientLabel$simLabelEn."
-                    }
-                    SmsUpdateReason.ARRIVED -> if (arabic) {
-                        "تم إرسال رسالة الوصول إلى $recipientLabel$simLabelAr."
-                    } else {
-                        "Arrival confirmation message sent to $recipientLabel$simLabelEn."
-                    }
-                    else -> if (arabic) {
-                        "تم إرسال الرسالة إلى $recipientLabel$simLabelAr."
-                    } else {
-                        "Message sent to $recipientLabel$simLabelEn."
+                        "SMS not sent: please grant SEND_SMS permission."
                     }
                 }
-                val note = if (arabic) {
-                    "$spokenConfirmation (${AutoSmsFormatter.formatClockTime(now, true)})"
+                is SmsSendResult.SecurityBlocked -> {
+                    blockedByOem = true
+                    lastErrorMsg = if (arabic) {
+                        "قيّد الهاتف إرسال SMS التلقائي في الخلفية (تأكد من منح إذن الرسائل والهاتف)."
+                    } else {
+                        "Device/OEM restricted direct SMS (${result.details})."
+                    }
+                }
+                SmsSendResult.InvalidPhoneNumber -> {
+                    lastErrorMsg = if (arabic) "رقم الهاتف ($label) غير صالح." else "Phone number ($label) is invalid."
+                }
+                is SmsSendResult.Failed -> {
+                    // Queue safely for idempotent retry when network/signal recovers
+                    container.pendingSmsQueue.enqueue(
+                        com.rafiqalmahatta.app.sms.QueuedSmsMessage(
+                            idempotencyKey = eventRecipientKey,
+                            recipientName = label,
+                            recipientPhone = normalizedPhone,
+                            body = smsBody,
+                            reason = reason,
+                            createdAtMillis = now,
+                            nextRetryAfterMillis = now + 45_000L
+                        )
+                    )
+                    queuedCount++
+                    lastErrorMsg = if (arabic) {
+                        "تعذّر تأكيد إرسال الرسالة إلى $label؛ تم حفظها لإعادة المحاولة تلقائيًا."
+                    } else {
+                        "Could not confirm SMS to $label; queued for automatic retry."
+                    }
+                }
+            }
+        }
+
+        if (confirmedCount > 0) {
+            smsTriggerEngine?.markSent(
+                reason = reason,
+                location = snapshot.currentLocation,
+                estimatedMinutesRemaining = snapshot.estimatedMinutesRemaining,
+                nowMillis = now,
+                delayMinutesSent = effectiveDelayMinutes
+            )
+            val recipientsSummary = if (confirmedNames.size == 1) {
+                confirmedNames.first()
+            } else {
+                if (arabic) "${confirmedNames.size} جهات اتصال" else "${confirmedNames.size} contacts"
+            }
+            val simLabelAr = lastUsedSimSlot?.let { slot ->
+                if (slot == 1) " عبر الشريحة الأولى" else " عبر الشريحة $slot"
+            }.orEmpty()
+            val simLabelEn = lastUsedSimSlot?.let { " via SIM $it" }.orEmpty()
+
+            val spokenConfirmation = when (reason) {
+                SmsUpdateReason.TRIP_STARTED -> if (arabic) {
+                    "تم إرسال رسالة بدء الرحلة إلى $recipientsSummary$simLabelAr."
                 } else {
-                    "$spokenConfirmation (${AutoSmsFormatter.formatClockTime(now, false)})"
+                    "Trip start message sent to $recipientsSummary$simLabelEn."
                 }
-                container.activeTripRepository.updateSnapshot { prev ->
-                    prev.copy(
-                        smsSentCount = prev.smsSentCount + 1,
-                        lastSmsSentAtMillis = now,
-                        lastSmsStatusNote = note,
-                        lastSmsBlockedByOem = false
+                SmsUpdateReason.QUARTER_DISTANCE -> if (arabic) {
+                    "تم إرسال رسالة قطع ربع المسافة إلى $recipientsSummary$simLabelAr."
+                } else {
+                    "Quarter-distance message sent to $recipientsSummary$simLabelEn."
+                }
+                SmsUpdateReason.HALF_DISTANCE -> if (arabic) {
+                    "تم إرسال رسالة قطع نصف المسافة إلى $recipientsSummary$simLabelAr."
+                } else {
+                    "Half-distance message sent to $recipientsSummary$simLabelEn."
+                }
+                SmsUpdateReason.TRAFFIC_DELAY,
+                SmsUpdateReason.ETA_CLOCK_CHANGED -> if (arabic) {
+                    "تم إرسال رسالة التأخير إلى $recipientsSummary$simLabelAr."
+                } else {
+                    "Delay update message sent to $recipientsSummary$simLabelEn."
+                }
+                SmsUpdateReason.ARRIVED -> if (arabic) {
+                    "تم إرسال رسالة الوصول إلى $recipientsSummary$simLabelAr."
+                } else {
+                    "Arrival confirmation message sent to $recipientsSummary$simLabelEn."
+                }
+                else -> if (arabic) {
+                    "تم إرسال الرسالة إلى $recipientsSummary$simLabelAr."
+                } else {
+                    "Message sent to $recipientsSummary$simLabelEn."
+                }
+            }
+            val note = "$spokenConfirmation (${AutoSmsFormatter.formatClockTime(now, arabic)})"
+            container.activeTripRepository.updateSnapshot { prev ->
+                prev.copy(
+                    smsSentCount = prev.smsSentCount + confirmedCount,
+                    pendingRetrySmsCount = container.pendingSmsQueue.getAll().size,
+                    lastSmsSentAtMillis = now,
+                    lastSmsStatusNote = note,
+                    lastSmsBlockedByOem = false
+                )
+            }
+            container.activeTripRepository.emitAccessibilityAnnouncement(spokenConfirmation)
+            if (speakIndividualConfirmation && activeAlertJob?.isActive != true && !hasCompletedArrivalSequence) {
+                lifecycleScope.launch {
+                    container.alertAudioManager.playProximityAlert(
+                        message = spokenConfirmation,
+                        channel = config.audioChannel,
+                        soundOption = AlertSoundOption.CHIME_GENTLE,
+                        language = prefs.language,
+                        speechRate = prefs.ttsSpeechRate,
+                        pitch = prefs.ttsPitch,
+                        playChimeFirst = false,
+                        ttsEnginePackage = prefs.ttsEnginePackage,
+                        volumeMode = prefs.volumeMode,
+                        customVolumePercent = prefs.customVolumePercent
                     )
                 }
-                container.activeTripRepository.emitAccessibilityAnnouncement(spokenConfirmation)
-                if (activeAlertJob?.isActive != true) {
-                    lifecycleScope.launch {
-                        container.alertAudioManager.playProximityAlert(
-                            message = spokenConfirmation,
-                            channel = config.audioChannel,
-                            soundOption = AlertSoundOption.CHIME_GENTLE,
-                            language = prefs.language,
-                            speechRate = prefs.ttsSpeechRate,
-                            pitch = prefs.ttsPitch,
-                            playChimeFirst = false,
-                            ttsEnginePackage = prefs.ttsEnginePackage,
-                            volumeMode = prefs.volumeMode,
-                            customVolumePercent = prefs.customVolumePercent
-                        )
-                    }
-                }
             }
-            SmsSendResult.MissingPermission -> {
-                smsTriggerEngine?.markFailed(now)
-                val err = if (arabic) {
-                    "تعذّر إرسال SMS: يرجى منح إذن إرسال الرسائل النصية."
-                } else {
-                    "SMS not sent: please grant SEND_SMS permission."
-                }
-                container.activeTripRepository.updateSnapshot {
-                    it.copy(lastSmsStatusNote = err, lastSmsBlockedByOem = false)
-                }
-                if (forceManual) container.activeTripRepository.emitAccessibilityAnnouncement(err)
+        } else {
+            smsTriggerEngine?.markFailed(now)
+            val err = lastErrorMsg ?: if (arabic) {
+                "لم يتم تأكيد إرسال الرسالة النصية."
+            } else {
+                "SMS delivery could not be confirmed."
             }
-            is SmsSendResult.SecurityBlocked -> {
-                smsTriggerEngine?.markFailed(now)
-                val err = if (arabic) {
-                    "قيّد الهاتف إرسال SMS التلقائي في الخلفية (تأكد من منح إذن الرسائل والهاتف والسماح بالإعدادات المقيدة للتطبيق)."
-                } else {
-                    "Device/OEM restricted direct SMS (${result.details}). Please check SMS & Phone permissions and Restricted Settings."
-                }
-                container.activeTripRepository.updateSnapshot {
-                    it.copy(lastSmsStatusNote = err, lastSmsBlockedByOem = true)
-                }
-                if (forceManual) {
-                    container.activeTripRepository.emitAccessibilityAnnouncement(err)
-                }
+            container.activeTripRepository.updateSnapshot { prev ->
+                prev.copy(
+                    pendingRetrySmsCount = container.pendingSmsQueue.getAll().size,
+                    lastSmsStatusNote = err,
+                    lastSmsBlockedByOem = blockedByOem
+                )
             }
-            SmsSendResult.InvalidPhoneNumber -> {
-                smsTriggerEngine?.markFailed(now)
-                val err = if (arabic) "رقم الهاتف المحفوظ للرسائل غير صالح." else "Saved SMS phone number is invalid."
-                container.activeTripRepository.updateSnapshot {
-                    it.copy(lastSmsStatusNote = err, lastSmsBlockedByOem = false)
-                }
-                if (forceManual) container.activeTripRepository.emitAccessibilityAnnouncement(err)
-            }
-            is SmsSendResult.Failed -> {
-                smsTriggerEngine?.markFailed(now)
-                val err = if (arabic) "لم يتم تأكيد إرسال SMS: ${result.reason}" else "SMS not confirmed sent: ${result.reason}"
-                container.activeTripRepository.updateSnapshot {
-                    it.copy(lastSmsStatusNote = err, lastSmsBlockedByOem = false)
-                }
-                if (forceManual) container.activeTripRepository.emitAccessibilityAnnouncement(err)
+            if (forceManual || queuedCount > 0) {
+                container.activeTripRepository.emitAccessibilityAnnouncement(err)
             }
         }
     }
@@ -975,12 +1444,17 @@ class TripTrackingService : LifecycleService() {
         removeDestinationGeofence()
 
         val activeSnapshot = (container.activeTripRepository.tripState.value as? TripState.Active)?.snapshot
-        if (activeSnapshot != null) {
+        if (activeSnapshot != null && !hasRecordedHistoryForCurrentTrip) {
+            hasRecordedHistoryForCurrentTrip = true
             lifecycleScope.launch {
                 val arrived = completedSuccessfully ||
                     activeSnapshot.firedAlerts.any { it.stage == AlertStage.ARRIVAL }
+                val totalDist = activeSnapshot.totalRouteDistanceMeters
+                    ?: activeSnapshot.initialDistanceMeters
+                    ?: 0.0
                 container.tripHistoryRepository.record(
                     TripHistoryEntry(
+                        departureName = departureStationName ?: activeSnapshot.departureStationName.orEmpty(),
                         destinationName = activeSnapshot.config.destination.name,
                         destinationLat = activeSnapshot.config.destination.latitude,
                         destinationLng = activeSnapshot.config.destination.longitude,
@@ -988,12 +1462,14 @@ class TripTrackingService : LifecycleService() {
                         endedAtMillis = System.currentTimeMillis(),
                         completedSuccessfully = arrived,
                         trackingModeUsed = activeSnapshot.trackingMode,
-                        alertsTriggeredCount = activeSnapshot.firedAlerts.size
+                        alertsTriggeredCount = activeSnapshot.firedAlerts.size,
+                        totalDistanceMeters = totalDist,
+                        traveledDistanceMeters = activeSnapshot.traveledDistanceMeters
                     )
                 )
                 val prefs = container.alertPreferencesRepository.getCurrent()
                 val stopMsg = if (AnnouncementFormatter.isArabic(prefs.language)) {
-                    "تم إيقاف متابعة الرحلة."
+                    "تم إنهاء متابعة الرحلة."
                 } else {
                     "Trip tracking stopped."
                 }
@@ -1004,8 +1480,11 @@ class TripTrackingService : LifecycleService() {
         container.activeTripRepository.setIdle()
         smsTriggerEngine?.clearPersistedState()
         smsTriggerEngine = null
+        routeProgressTracker = null
+        trafficDetector = null
         currentConfig = null
         triggerEngine = null
+        isTripPaused = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -1138,7 +1617,12 @@ class TripTrackingService : LifecycleService() {
         )
 
         val destName = snapshot.config.destination.name
-        val title = getString(R.string.notification_trip_title, destName)
+        val pausedPrefix = if (snapshot.lifecycleStatus == com.rafiqalmahatta.app.domain.model.TripLifecycleStatus.PAUSED) {
+            "متوقفة مؤقتًا • "
+        } else {
+            ""
+        }
+        val title = pausedPrefix + getString(R.string.notification_trip_title, destName)
 
         val modeLabel = if (snapshot.trackingMode == TrackingMode.ONLINE_ETA) {
             "Online ETA • تتبع بالوقت"
@@ -1148,12 +1632,17 @@ class TripTrackingService : LifecycleService() {
         val statusBody = buildString {
             val eta = snapshot.estimatedMinutesRemaining
             val dist = snapshot.remainingDistanceMeters
+            val pct = snapshot.progressPercent
             if (eta != null) {
                 append("متبقي ~${AnnouncementFormatter.formatMinutesArabic(eta)}")
             }
             if (dist != null) {
                 if (isNotEmpty()) append(" • ")
                 append(AnnouncementFormatter.formatDistance(dist, AppLanguage.ARABIC))
+            }
+            if (pct != null) {
+                if (isNotEmpty()) append(" • ")
+                append("التقدم $pct%")
             }
             if (isEmpty()) {
                 append("جارٍ تحديد الموقع...")
@@ -1193,6 +1682,8 @@ class TripTrackingService : LifecycleService() {
         private const val GEOFENCE_REQUEST_ID = "rafiq_destination_geofence"
 
         const val ACTION_START_TRIP = "com.rafiqalmahatta.app.action.START_TRIP"
+        const val ACTION_PAUSE_TRIP = "com.rafiqalmahatta.app.action.PAUSE_TRIP"
+        const val ACTION_RESUME_TRIP = "com.rafiqalmahatta.app.action.RESUME_TRIP"
         const val ACTION_SNOOZE = "com.rafiqalmahatta.app.action.SNOOZE"
         const val ACTION_SILENCE_ALERT = "com.rafiqalmahatta.app.action.SILENCE_ALERT"
         const val ACTION_STOP_TRIP = "com.rafiqalmahatta.app.action.STOP_TRIP"
@@ -1230,6 +1721,15 @@ class TripTrackingService : LifecycleService() {
         private const val EXTRA_SMS_DISTANCE_STEP_METERS = "extra_sms_distance_step_meters"
         private const val EXTRA_SMS_ETA_CHANGE_MIN = "extra_sms_eta_change_min"
         private const val EXTRA_SMS_ON_STATUS_CHANGE = "extra_sms_on_status_change"
+        private const val EXTRA_SMS_SEND_ON_START = "extra_sms_send_on_start"
+        private const val EXTRA_SMS_SEND_ON_QUARTER = "extra_sms_send_on_quarter"
+        private const val EXTRA_SMS_SEND_ON_HALF = "extra_sms_send_on_half"
+        private const val EXTRA_SMS_SEND_ON_DELAY = "extra_sms_send_on_delay"
+        private const val EXTRA_SMS_SEND_ON_ARRIVAL = "extra_sms_send_on_arrival"
+        private const val EXTRA_TRIP_START_SOUND_ENABLED = "extra_trip_start_sound_enabled"
+        private const val EXTRA_STAGE_VOICE_ENABLED = "extra_stage_voice_enabled"
+        private const val EXTRA_EFFECTS_VOLUME = "extra_effects_volume"
+        private const val EXTRA_AUTO_CLOSE_ON_ARRIVAL = "extra_auto_close_on_arrival"
         private const val EXTRA_TRAFFIC_ALERTS_ENABLED = "extra_traffic_alerts_enabled"
         private const val EXTRA_TRAFFIC_THRESHOLD_MIN = "extra_traffic_threshold_min"
         private const val EXTRA_SIMULATED_DEMO = "extra_simulated_demo"
@@ -1263,11 +1763,34 @@ class TripTrackingService : LifecycleService() {
                 putExtra(EXTRA_SMS_DISTANCE_STEP_METERS, config.smsDistanceStepMeters)
                 putExtra(EXTRA_SMS_ETA_CHANGE_MIN, config.smsEtaChangeThresholdMinutes)
                 putExtra(EXTRA_SMS_ON_STATUS_CHANGE, config.smsOnStatusChange)
+                putExtra(EXTRA_SMS_SEND_ON_START, config.smsSendOnTripStart)
+                putExtra(EXTRA_SMS_SEND_ON_QUARTER, config.smsSendOnQuarterDistance)
+                putExtra(EXTRA_SMS_SEND_ON_HALF, config.smsSendOnHalfDistance)
+                putExtra(EXTRA_SMS_SEND_ON_DELAY, config.smsSendOnDelay)
+                putExtra(EXTRA_SMS_SEND_ON_ARRIVAL, config.smsSendOnArrival)
+                putExtra(EXTRA_TRIP_START_SOUND_ENABLED, config.tripStartSoundEnabled)
+                putExtra(EXTRA_STAGE_VOICE_ENABLED, config.stageVoiceAnnouncementsEnabled)
+                putExtra(EXTRA_EFFECTS_VOLUME, config.effectsVolumePercent)
+                putExtra(EXTRA_AUTO_CLOSE_ON_ARRIVAL, config.autoCloseOnArrival)
                 putExtra(EXTRA_TRAFFIC_ALERTS_ENABLED, config.trafficDelayAlertsEnabled)
                 putExtra(EXTRA_TRAFFIC_THRESHOLD_MIN, config.trafficDelayThresholdMinutes)
                 putExtra(EXTRA_SIMULATED_DEMO, config.isSimulatedDemo)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun pauseTrip(context: Context) {
+            val intent = Intent(context, TripTrackingService::class.java).apply {
+                action = ACTION_PAUSE_TRIP
+            }
+            context.startService(intent)
+        }
+
+        fun resumeTrip(context: Context) {
+            val intent = Intent(context, TripTrackingService::class.java).apply {
+                action = ACTION_RESUME_TRIP
+            }
+            context.startService(intent)
         }
 
         fun snoozeTrip(context: Context) {
@@ -1392,9 +1915,18 @@ class TripTrackingService : LifecycleService() {
                 smsContactName = intent.getStringExtra(EXTRA_SMS_CONTACT_NAME).orEmpty(),
                 smsContactPhone = intent.getStringExtra(EXTRA_SMS_CONTACT_PHONE).orEmpty(),
                 smsIntervalMinutes = intent.getIntExtra(EXTRA_SMS_INTERVAL_MIN, 10).coerceIn(0, 60),
-                smsDistanceStepMeters = intent.getIntExtra(EXTRA_SMS_DISTANCE_STEP_METERS, 2000).coerceIn(0, 50_000),
+                smsDistanceStepMeters = intent.getIntExtra(EXTRA_SMS_DISTANCE_STEP_METERS, 0).coerceIn(0, 50_000),
                 smsEtaChangeThresholdMinutes = intent.getIntExtra(EXTRA_SMS_ETA_CHANGE_MIN, 5).coerceIn(0, 60),
                 smsOnStatusChange = intent.getBooleanExtra(EXTRA_SMS_ON_STATUS_CHANGE, true),
+                smsSendOnTripStart = intent.getBooleanExtra(EXTRA_SMS_SEND_ON_START, true),
+                smsSendOnQuarterDistance = intent.getBooleanExtra(EXTRA_SMS_SEND_ON_QUARTER, true),
+                smsSendOnHalfDistance = intent.getBooleanExtra(EXTRA_SMS_SEND_ON_HALF, true),
+                smsSendOnDelay = intent.getBooleanExtra(EXTRA_SMS_SEND_ON_DELAY, true),
+                smsSendOnArrival = intent.getBooleanExtra(EXTRA_SMS_SEND_ON_ARRIVAL, true),
+                tripStartSoundEnabled = intent.getBooleanExtra(EXTRA_TRIP_START_SOUND_ENABLED, true),
+                stageVoiceAnnouncementsEnabled = intent.getBooleanExtra(EXTRA_STAGE_VOICE_ENABLED, true),
+                effectsVolumePercent = intent.getFloatExtra(EXTRA_EFFECTS_VOLUME, 0.85f).coerceIn(0.10f, 1.0f),
+                autoCloseOnArrival = intent.getBooleanExtra(EXTRA_AUTO_CLOSE_ON_ARRIVAL, true),
                 trafficDelayAlertsEnabled = intent.getBooleanExtra(EXTRA_TRAFFIC_ALERTS_ENABLED, true),
                 trafficDelayThresholdMinutes = intent.getIntExtra(EXTRA_TRAFFIC_THRESHOLD_MIN, 4).coerceIn(2, 20),
                 isSimulatedDemo = intent.getBooleanExtra(EXTRA_SIMULATED_DEMO, false)

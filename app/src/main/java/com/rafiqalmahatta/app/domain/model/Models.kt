@@ -114,6 +114,24 @@ enum class TrafficCondition {
     SEVERE_INCIDENT
 }
 
+enum class TripLifecycleStatus {
+    IDLE,
+    ACTIVE,
+    PAUSED,
+    COMPLETED
+}
+
+/**
+ * Trusted recipient contact persisted in Room for multi-contact trip SMS sharing.
+ */
+data class TripContact(
+    val id: Long = 0L,
+    val name: String,
+    val phoneNumber: String,
+    val isEnabled: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
 /**
  * Persistent global user preferences stored in Room.
  */
@@ -143,7 +161,7 @@ data class AlertPreferences(
     val periodicAnnouncementEnabled: Boolean = false,
     val periodicAnnouncementIntervalMinutes: Int = 3,
     val keepScreenOnDuringTrip: Boolean = false,
-    val autoStopAfterArrival: Boolean = false,
+    val autoStopAfterArrival: Boolean = true,
     val autoSmsEnabled: Boolean = false,
     val smsContactName: String = "",
     val smsContactPhone: String = "",
@@ -151,9 +169,22 @@ data class AlertPreferences(
     val smsDistanceStepMeters: Int = 0,
     val smsEtaChangeThresholdMinutes: Int = 5,
     val smsOnStatusChange: Boolean = true,
+    val smsSendOnTripStart: Boolean = true,
+    val smsSendOnQuarterDistance: Boolean = true,
+    val smsSendOnHalfDistance: Boolean = true,
+    val smsSendOnDelay: Boolean = true,
+    val smsSendOnArrival: Boolean = true,
+    val tripStartSoundEnabled: Boolean = true,
+    val stageVoiceAnnouncementsEnabled: Boolean = true,
+    val effectsVolumePercent: Float = 0.85f,
     val trafficDelayAlertsEnabled: Boolean = true,
     val trafficDelayThresholdMinutes: Int = 4,
     val updateManifestUrl: String = "",
+    val autoCheckUpdatesOnLaunch: Boolean = true,
+    val autoDownloadUpdates: Boolean = false,
+    val updateNotificationsEnabled: Boolean = true,
+    val lastUpdateCheckAtMillis: Long = 0L,
+    val lastUpdateCheckSummary: String = "",
     val fontScale: Float = 1.0f
 )
 
@@ -183,6 +214,15 @@ data class TripConfig(
     val smsDistanceStepMeters: Int = 0,
     val smsEtaChangeThresholdMinutes: Int = 5,
     val smsOnStatusChange: Boolean = true,
+    val smsSendOnTripStart: Boolean = true,
+    val smsSendOnQuarterDistance: Boolean = true,
+    val smsSendOnHalfDistance: Boolean = true,
+    val smsSendOnDelay: Boolean = true,
+    val smsSendOnArrival: Boolean = true,
+    val tripStartSoundEnabled: Boolean = true,
+    val stageVoiceAnnouncementsEnabled: Boolean = true,
+    val effectsVolumePercent: Float = 0.85f,
+    val autoCloseOnArrival: Boolean = true,
     val trafficDelayAlertsEnabled: Boolean = true,
     val trafficDelayThresholdMinutes: Int = 4,
     val isSimulatedDemo: Boolean = false
@@ -222,10 +262,15 @@ data class FiredAlertEvent(
 data class TripSnapshot(
     val config: TripConfig,
     val startedAtMillis: Long,
+    val lifecycleStatus: TripLifecycleStatus = TripLifecycleStatus.ACTIVE,
+    val departureStationName: String? = null,
     val currentLocation: GeoPoint? = null,
     val currentPlaceName: String? = null,
     val initialDistanceMeters: Double? = null,
+    val totalRouteDistanceMeters: Double? = null,
+    val traveledDistanceMeters: Double = 0.0,
     val remainingDistanceMeters: Double? = null,
+    val progressPercent: Int? = null,
     val estimatedMinutesRemaining: Int? = null,
     val trackingMode: TrackingMode = TrackingMode.ONLINE_ETA,
     val currentSpeedMps: Float? = null,
@@ -233,6 +278,7 @@ data class TripSnapshot(
     val snoozedUntilMillis: Long? = null,
     val firedAlerts: List<FiredAlertEvent> = emptyList(),
     val lastUpdatedMillis: Long = startedAtMillis,
+    val completedAtMillis: Long? = null,
     val statusNote: String? = null,
     val forceOfflineSimulation: Boolean = false,
     val periodicAnnouncementEnabled: Boolean = config.periodicAnnouncementEnabled,
@@ -240,7 +286,9 @@ data class TripSnapshot(
     val lastPeriodicAnnouncementMillis: Long? = null,
     val isAlertAudioPlaying: Boolean = false,
     val autoSmsEnabled: Boolean = config.autoSmsEnabled,
+    val enabledContactsCount: Int = 0,
     val smsSentCount: Int = 0,
+    val pendingRetrySmsCount: Int = 0,
     val lastSmsSentAtMillis: Long? = null,
     val lastSmsStatusNote: String? = null,
     val lastSmsBlockedByOem: Boolean = false,
@@ -256,6 +304,7 @@ sealed interface TripState {
 
 data class TripHistoryEntry(
     val id: Long = 0L,
+    val departureName: String = "",
     val destinationName: String,
     val destinationLat: Double,
     val destinationLng: Double,
@@ -263,7 +312,9 @@ data class TripHistoryEntry(
     val endedAtMillis: Long,
     val completedSuccessfully: Boolean,
     val trackingModeUsed: TrackingMode,
-    val alertsTriggeredCount: Int
+    val alertsTriggeredCount: Int,
+    val totalDistanceMeters: Double = 0.0,
+    val traveledDistanceMeters: Double = 0.0
 )
 
 enum class PlaceSearchSource {

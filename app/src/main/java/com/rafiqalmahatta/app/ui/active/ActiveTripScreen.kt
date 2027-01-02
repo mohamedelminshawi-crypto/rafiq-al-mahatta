@@ -1,12 +1,7 @@
 package com.rafiqalmahatta.app.ui.active
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -23,42 +18,46 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SignalWifiOff
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Traffic
+import androidx.compose.material.icons.filled.Train
 import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,13 +68,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -85,21 +84,38 @@ import com.rafiqalmahatta.app.domain.model.AppLanguage
 import com.rafiqalmahatta.app.domain.model.FiredAlertEvent
 import com.rafiqalmahatta.app.domain.model.TrackingMode
 import com.rafiqalmahatta.app.domain.model.TrafficCondition
+import com.rafiqalmahatta.app.domain.model.TripContact
+import com.rafiqalmahatta.app.domain.model.TripLifecycleStatus
 import com.rafiqalmahatta.app.domain.model.TripState
+import com.rafiqalmahatta.app.sms.AutoSmsFormatter
 import com.rafiqalmahatta.app.ui.accessibility.AccessibleDropdownSelector
 import com.rafiqalmahatta.app.ui.accessibility.AccessiblePrimaryButton
 import com.rafiqalmahatta.app.ui.accessibility.AccessibleSectionHeader
 import com.rafiqalmahatta.app.ui.accessibility.localized
 import com.rafiqalmahatta.app.ui.accessibility.shareLocationViaIntent
+import com.rafiqalmahatta.app.ui.contacts.ContactsManagerDialog
 import kotlinx.coroutines.launch
 
+/**
+ * Redesigned Professional & Accessible Trip Tracking Screen (v3.0.0):
+ * - Displays all 9 real-time trip metrics clearly with screen-reader semantics (never color-only).
+ * - Logical state-aware controls: Start / Pause / Resume / End Trip / Manage Contacts / Alert Settings.
+ * - Multi-contact MSA SMS live control + pending retry status, voice announcements, Snooze, and demo tools.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveTripScreen(
     isArabic: Boolean,
     tripState: TripState,
+    tripContacts: List<TripContact> = emptyList(),
     isReadingAloud: Boolean,
     keepScreenOn: Boolean = false,
+    onPauseTrip: () -> Unit = {},
+    onResumeTrip: () -> Unit = {},
+    onAddOrUpdateContact: (id: Long, name: String, phone: String, enabled: Boolean) -> Unit = { _, _, _, _ -> },
+    onToggleContactEnabled: (TripContact, Boolean) -> Unit = { _, _ -> },
+    onDeleteContact: (TripContact) -> Unit = {},
+    onOpenAlertSettings: () -> Unit = {},
     onReadStatusAloud: () -> Unit,
     onSilenceCurrentAlert: () -> Unit,
     onUpdatePeriodicAnnouncement: (enabled: Boolean, intervalMinutes: Int?) -> Unit,
@@ -126,11 +142,8 @@ fun ActiveTripScreen(
         }
     }
 
-    var showSmsContactDialog by remember { mutableStateOf(false) }
+    var showContactsManager by remember { mutableStateOf(false) }
     var pendingSmsAction by remember { mutableStateOf<String?>(null) }
-    var pendingContactName by remember { mutableStateOf("") }
-    var pendingContactPhone by remember { mutableStateOf("") }
-
     var askedPhoneStateOnce by remember { mutableStateOf(false) }
 
     val smsPermissionLauncher = rememberLauncherForActivityResult(
@@ -145,10 +158,6 @@ fun ActiveTripScreen(
             when (action) {
                 "toggle_on" -> onToggleAutoSms(true)
                 "send_now" -> onSendSmsNow()
-                "save_and_enable" -> {
-                    onUpdateSmsContact(pendingContactName, pendingContactPhone, true)
-                    showSmsContactDialog = false
-                }
             }
         } else {
             scope.launch {
@@ -170,13 +179,14 @@ fun ActiveTripScreen(
         smsOk && phoneOk
     }
     val smsPermissionsArray = arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE)
+    val enabledContacts = remember(tripContacts) { tripContacts.filter { it.isEnabled && it.phoneNumber.isNotBlank() } }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = localized(isArabic, "الرحلة النشطة", "Active Trip"),
+                        text = localized(isArabic, "شاشة متابعة الرحلة", "Trip Tracking"),
                         style = MaterialTheme.typography.headlineSmall,
                         modifier = Modifier.semantics { heading() }
                     )
@@ -187,7 +197,7 @@ fun ActiveTripScreen(
                         modifier = Modifier
                             .size(56.dp)
                             .semantics {
-                                contentDescription = localized(isArabic, "رجوع", "Back")
+                                contentDescription = localized(isArabic, "العودة إلى الشاشة الرئيسية", "Back to Home")
                             }
                     ) {
                         Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
@@ -200,22 +210,74 @@ fun ActiveTripScreen(
         when (tripState) {
             TripState.Idle -> {
                 Column(
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                         .padding(24.dp)
                 ) {
-                    Text(
-                        text = localized(isArabic, "لا توجد رحلة نشطة حالياً.", "No active trip right now."),
-                        style = MaterialTheme.typography.headlineSmall
+                    Icon(
+                        imageVector = Icons.Default.Train,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(56.dp)
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = localized(isArabic, "لا توجد رحلة نشطة حاليًا", "No Active Trip Right Now"),
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Text(
+                        text = localized(
+                            isArabic,
+                            "اختر محطة الوجهة من الشاشة الرئيسية لبدء رحلة جديدة، أو أدر جهات الاتصال وإعدادات التنبيهات مسبقًا.",
+                            "Choose a destination from Home to start a new trip, or manage contacts and alert settings."
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     AccessiblePrimaryButton(
-                        text = localized(isArabic, "العودة لاختيار وجهة", "Back to Destinations"),
+                        text = localized(isArabic, "بدء رحلة جديدة (اختيار الوجهة)", "Start New Trip (Choose Destination)"),
+                        icon = Icons.Default.PlayArrow,
                         onClick = onNavigateBack
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { showContactsManager = true },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 54.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Contacts, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = localized(isArabic, "جهات الاتصال", "Contacts"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAlertSettings,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 54.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Settings, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = localized(isArabic, "إعدادات التنبيهات", "Alert Settings"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -223,21 +285,64 @@ fun ActiveTripScreen(
                 val snapshot = tripState.snapshot
                 val lang = if (isArabic) AppLanguage.ARABIC else AppLanguage.ENGLISH
                 val isOnline = snapshot.trackingMode == TrackingMode.ONLINE_ETA
+                val isPaused = snapshot.lifecycleStatus == TripLifecycleStatus.PAUSED
+                val isCompleted = snapshot.lifecycleStatus == TripLifecycleStatus.COMPLETED
+
+                val statusLabel = when (snapshot.lifecycleStatus) {
+                    TripLifecycleStatus.ACTIVE -> if (snapshot.trafficStatus != TrafficCondition.NORMAL) {
+                        localized(isArabic, "نشطة — يوجد تأخير", "Active — Delayed")
+                    } else {
+                        localized(isArabic, "الرحلة نشطة الآن", "Trip Active")
+                    }
+                    TripLifecycleStatus.PAUSED -> localized(isArabic, "متوقفة مؤقتًا", "Paused")
+                    TripLifecycleStatus.COMPLETED -> localized(isArabic, "اكتملت الرحلة بنجاح", "Trip Completed")
+                    TripLifecycleStatus.IDLE -> localized(isArabic, "غير نشطة", "Idle")
+                }
+
+                val statusIcon: ImageVector = when (snapshot.lifecycleStatus) {
+                    TripLifecycleStatus.ACTIVE -> Icons.Default.PlayCircle
+                    TripLifecycleStatus.PAUSED -> Icons.Default.PauseCircle
+                    TripLifecycleStatus.COMPLETED -> Icons.Default.CheckCircle
+                    TripLifecycleStatus.IDLE -> Icons.Default.Train
+                }
+
+                val departureDisplay = snapshot.departureStationName?.takeIf { it.isNotBlank() }
+                    ?: localized(isArabic, "جارٍ تحديد نقطة الانطلاق...", "Detecting departure...")
+
+                val destinationDisplay = snapshot.config.destination.name
+
+                val currentPlaceDisplay = snapshot.currentPlaceName?.takeIf { it.isNotBlank() }
+                    ?: localized(isArabic, "جارٍ تحديد الموقع الحالي...", "Resolving current location...")
+
+                val totalDistanceDisplay = snapshot.totalRouteDistanceMeters?.let {
+                    AnnouncementFormatter.formatDistance(it, lang)
+                } ?: localized(isArabic, "غير متوفرة بعد", "Not available yet")
+
+                val traveledDistanceDisplay = if (snapshot.totalRouteDistanceMeters != null || snapshot.traveledDistanceMeters > 10.0) {
+                    AnnouncementFormatter.formatDistance(snapshot.traveledDistanceMeters, lang)
+                } else {
+                    localized(isArabic, "0 متر", "0 m")
+                }
+
+                val remainingDistanceDisplay = snapshot.remainingDistanceMeters?.let {
+                    AnnouncementFormatter.formatDistance(it, lang)
+                } ?: localized(isArabic, "جارٍ الحساب...", "Calculating...")
+
+                val progressPercent = snapshot.progressPercent
+                val progressDisplay = progressPercent?.let { "$it%" }
+                    ?: localized(isArabic, "غير متوفرة بعد", "Unavailable")
 
                 val etaDisplay = snapshot.estimatedMinutesRemaining?.let { mins ->
+                    val clockTime = AutoSmsFormatter.formatClockTime(
+                        targetMillis = System.currentTimeMillis() + mins * 60_000L,
+                        isArabic = isArabic
+                    )
                     localized(
                         isArabic,
-                        AnnouncementFormatter.formatMinutesArabic(mins),
-                        "$mins min"
+                        "الساعة $clockTime (متبقي ${AutoSmsFormatter.formatDuration(mins, true)})",
+                        "$clockTime (~${AutoSmsFormatter.formatDuration(mins, false)} left)"
                     )
-                } ?: localized(isArabic, "وضع المسافة", "Distance Mode")
-
-                val distanceDisplay = snapshot.remainingDistanceMeters?.let { meters ->
-                    AnnouncementFormatter.formatDistance(meters, lang)
-                } ?: localized(isArabic, "جارٍ التحديد...", "Locating...")
-
-                val currentPlaceDisplay = snapshot.currentPlaceName
-                    ?: localized(isArabic, "جارٍ التعرف على موقعك الحالي...", "Resolving current place...")
+                } ?: localized(isArabic, "وضع المسافة بدون إنترنت", "Offline distance mode")
 
                 val modeBadgeText = if (isOnline) {
                     localized(isArabic, "تتبع مباشر (Online ETA)", "Online ETA Mode")
@@ -245,14 +350,14 @@ fun ActiveTripScreen(
                     localized(isArabic, "وضع المسافة بدون إنترنت", "Offline Distance Mode")
                 }
 
-                val repeatSummary = if (snapshot.config.alertRepeatCount == 0) {
-                    localized(isArabic, "تكرار مستمر", "Continuous")
+                val activeRecipientCount = if (tripContacts.isNotEmpty()) {
+                    enabledContacts.size
+                } else if (snapshot.config.smsContactPhone.isNotBlank()) {
+                    1
                 } else {
-                    localized(isArabic, "تكرار ${snapshot.config.alertRepeatCount}x", "Repeat ${snapshot.config.alertRepeatCount}x")
+                    0
                 }
-
-                val hasContact = snapshot.config.smsContactPhone.isNotBlank()
-                val recipientLabel = snapshot.config.smsContactName.ifBlank { snapshot.config.smsContactPhone }
+                val hasRecipients = activeRecipientCount > 0
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -262,7 +367,7 @@ fun ActiveTripScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    // 1. Urgent Active Alert Silence Banner (only when ringing)
+                    // 1. Urgent Active Alert Silence Banner (only while ringing)
                     if (snapshot.isAlertAudioPlaying) {
                         AccessiblePrimaryButton(
                             text = localized(isArabic, "إسكات التنبيه الصوتي الآن (استيقظت)", "Silence Alert Now (I'm Awake)"),
@@ -274,7 +379,7 @@ fun ActiveTripScreen(
                         )
                     }
 
-                    // 2. Traffic / Road Incident Alert Banner (only when delayed)
+                    // 2. Traffic / Road Delay Banner (non-color-only: icon + clear heading + description)
                     if (snapshot.trafficStatus != TrafficCondition.NORMAL) {
                         Card(
                             shape = RoundedCornerShape(16.dp),
@@ -297,15 +402,15 @@ fun ActiveTripScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = localized(isArabic, "تنبيه تأخير على الطريق", "Road Traffic / Delay Alert"),
+                                        text = localized(isArabic, "تنبيه تأخير في الرحلة", "Trip Delay Alert"),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                     Text(
                                         text = snapshot.trafficStatusNote ?: localized(
                                             isArabic,
-                                            "يوجد بطء أو زحام على الطريق الآن.",
-                                            "Heavy traffic or delay detected ahead."
+                                            "تم رصد تأخير يؤثر على موعد الوصول.",
+                                            "A delay affecting arrival time was detected."
                                         ),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onErrorContainer
@@ -315,141 +420,168 @@ fun ActiveTripScreen(
                         }
                     }
 
-                    // 3. Hero Live Trip Status Card
+                    // 3. Comprehensive Trip Data Card (ALL 9 Live Metrics)
                     Card(
                         shape = RoundedCornerShape(20.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics(mergeDescendants = true) {}
+                        border = BorderStroke(
+                            width = 2.dp,
+                            color = if (isPaused) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(18.dp)
+                            modifier = Modifier.padding(16.dp)
                         ) {
-                            Text(
-                                text = snapshot.config.destination.name,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.MyLocation,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = localized(isArabic, "الآن: $currentPlaceDisplay", "Now: $currentPlaceDisplay"),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isOnline) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isOnline) Icons.Default.Wifi else Icons.Default.SignalWifiOff,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = if (isOnline) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        }
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = modeBadgeText,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (isOnline) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        }
-                                    )
-                                }
-                            }
-
+                            // Status + Tracking Mode Row (Accessible text + icons, never color-only)
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.weight(1f)
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = when {
+                                        isCompleted -> MaterialTheme.colorScheme.secondaryContainer
+                                        isPaused -> MaterialTheme.colorScheme.surfaceVariant
+                                        else -> MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    modifier = Modifier.semantics(mergeDescendants = true) {}
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(
-                                            text = localized(isArabic, "الوقت المتبقي", "ETA"),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = statusIcon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = etaDisplay,
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = MaterialTheme.colorScheme.primary
+                                            text = localized(isArabic, "الحالة: $statusLabel", "Status: $statusLabel"),
+                                            style = MaterialTheme.typography.labelLarge
                                         )
                                     }
                                 }
+
                                 Surface(
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.semantics(mergeDescendants = true) {}
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(
-                                            text = localized(isArabic, "المسافة", "Distance"),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isOnline) Icons.Default.Wifi else Icons.Default.SignalWifiOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = distanceDisplay,
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = MaterialTheme.colorScheme.secondary
+                                            text = if (isOnline) {
+                                                localized(isArabic, "متصل", "Online")
+                                            } else {
+                                                localized(isArabic, "بدون نت", "Offline")
+                                            },
+                                            style = MaterialTheme.typography.labelMedium
                                         )
                                     }
                                 }
                             }
 
-                            val initialDist = snapshot.initialDistanceMeters
-                            val remainingDist = snapshot.remainingDistanceMeters
-                            if (initialDist != null && remainingDist != null && initialDist > 50.0) {
-                                val progress = ((initialDist - remainingDist) / initialDist).toFloat().coerceIn(0f, 1f)
-                                val pct = (progress * 100).toInt()
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            // Departure, Arrival, Current Location
+                            TripMetricRow(
+                                icon = Icons.Default.Train,
+                                label = localized(isArabic, "محطة الانطلاق", "Departure Station"),
+                                value = departureDisplay
+                            )
+                            TripMetricRow(
+                                icon = Icons.Default.Flag,
+                                label = localized(isArabic, "محطة الوصول", "Arrival Station"),
+                                value = destinationDisplay,
+                                emphasizeValue = true
+                            )
+                            TripMetricRow(
+                                icon = Icons.Default.MyLocation,
+                                label = localized(isArabic, "الموقع الحالي", "Current Location"),
+                                value = currentPlaceDisplay
+                            )
+                            TripMetricRow(
+                                icon = Icons.Default.Schedule,
+                                label = localized(isArabic, "الوقت المتوقع للوصول", "Expected Arrival"),
+                                value = etaDisplay,
+                                emphasizeValue = true
+                            )
+
+                            HorizontalDivider()
+
+                            // Distances Grid: Total | Traveled | Remaining
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                DistanceMetricTile(
+                                    label = localized(isArabic, "الإجمالية", "Total"),
+                                    value = totalDistanceDisplay,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DistanceMetricTile(
+                                    label = localized(isArabic, "المقطوعة", "Traveled"),
+                                    value = traveledDistanceDisplay,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DistanceMetricTile(
+                                    label = localized(isArabic, "المتبقية", "Remaining"),
+                                    value = remainingDistanceDisplay,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            // Progress Percentage + Accessible Bar
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics(mergeDescendants = true) {
+                                        stateDescription = localized(
+                                            isArabic,
+                                            "نسبة التقدم في الرحلة $progressDisplay",
+                                            "Trip progress $progressDisplay"
+                                        )
+                                    }
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
-                                        text = localized(isArabic, "التقدم نحو المحطة: $pct%", "Trip Progress: $pct%"),
+                                        text = localized(isArabic, "نسبة التقدم في الرحلة", "Trip Progress"),
                                         style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = progressDisplay,
+                                        style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.primary
                                     )
+                                }
+                                if (progressPercent != null) {
                                     LinearProgressIndicator(
-                                        progress = { progress },
+                                        progress = { (progressPercent / 100f).coerceIn(0f, 1f) },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
 
-                            val pollSec = snapshot.pollingIntervalMs / 1000L
                             Text(
-                                text = localized(
+                                text = "$modeBadgeText • " + localized(
                                     isArabic,
-                                    "التنبيه قبل ${snapshot.config.leadTimeMinutes} د • $repeatSummary • بدون نت: ${snapshot.config.offlineRadiusMeters} م • كل $pollSec ث",
-                                    "Alert: ${snapshot.config.leadTimeMinutes}m • $repeatSummary • Offline: ${snapshot.config.offlineRadiusMeters}m • ${pollSec}s"
+                                    "التنبيه قبل ${snapshot.config.leadTimeMinutes} د",
+                                    "Alert ${snapshot.config.leadTimeMinutes}m before"
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -475,30 +607,58 @@ fun ActiveTripScreen(
                         }
                     }
 
-                    // 4. Primary Trip Controls — Balanced 2-Column Row (Snooze | Stop Trip)
+                    // 4. Primary Trip Lifecycle Control Buttons (State-Aware: Pause/Resume | End Trip)
+                    AccessibleSectionHeader(
+                        title = localized(isArabic, "التحكم في الرحلة", "Trip Controls")
+                    )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
-                            onClick = onSnooze,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 62.dp)
-                        ) {
-                            Icon(imageVector = Icons.Default.Snooze, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = localized(isArabic, "غفوة (+2 د)", "Snooze +2m"),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        if (isPaused) {
+                            Button(
+                                onClick = onResumeTrip,
+                                enabled = !isCompleted,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 60.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.PlayCircle, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = localized(isArabic, "استئناف الرحلة", "Resume Trip"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = onPauseTrip,
+                                enabled = !isCompleted,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 60.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.PauseCircle, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = localized(isArabic, "إيقاف مؤقت", "Pause Trip"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Button(
@@ -510,12 +670,12 @@ fun ActiveTripScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 62.dp)
+                                .defaultMinSize(minHeight = 60.dp)
                         ) {
                             Icon(imageVector = Icons.Default.StopCircle, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = localized(isArabic, "إيقاف الرحلة", "Stop Trip"),
+                                text = localized(isArabic, "إنهاء الرحلة", "End Trip"),
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -523,31 +683,89 @@ fun ActiveTripScreen(
                         }
                     }
 
-                    // 5. Voice Status & Live Share — Balanced 2-Column Row
-                    val livePoint = snapshot.currentLocation
+                    // 5. Contacts Management & Alert Settings Row
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
+                        OutlinedButton(
+                            onClick = { showContactsManager = true },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 54.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Contacts, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = localized(
+                                    isArabic,
+                                    "جهات الاتصال ($activeRecipientCount)",
+                                    "Contacts ($activeRecipientCount)"
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenAlertSettings,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 54.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Settings, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = localized(isArabic, "إعدادات التنبيهات", "Alert Settings"),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // 6. Snooze, Voice Status & Share Location Row
+                    val livePoint = snapshot.currentLocation
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = onSnooze,
+                            enabled = !isPaused && !isCompleted,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 52.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Snooze, contentDescription = null)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = localized(isArabic, "غفوة +2د", "Snooze"),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
                             onClick = onReadStatusAloud,
                             enabled = !isReadingAloud,
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondary,
-                                contentColor = MaterialTheme.colorScheme.onSecondary
-                            ),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 56.dp)
+                                .defaultMinSize(minHeight = 52.dp)
                         ) {
                             Icon(imageVector = Icons.Default.RecordVoiceOver, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = if (isReadingAloud) {
-                                    localized(isArabic, "جارٍ النطق...", "Speaking...")
+                                    localized(isArabic, "ينطق...", "Speaking")
                                 } else {
-                                    localized(isArabic, "اقرأ حالتي", "Speak Status")
+                                    localized(isArabic, "اقرأ حالتي", "Speak")
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
@@ -571,12 +789,12 @@ fun ActiveTripScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 56.dp)
+                                .defaultMinSize(minHeight = 52.dp)
                         ) {
                             Icon(imageVector = Icons.Default.Share, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = localized(isArabic, "مشاركة موقعي", "Share Pin"),
+                                text = localized(isArabic, "مشاركة", "Share"),
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -584,13 +802,13 @@ fun ActiveTripScreen(
                         }
                     }
 
-                    // 6. Always-Accessible Live Auto-SMS Card (Add/Pick Contact + Enable + Send Now right inside Active Trip!)
+                    // 7. Live Multi-Contact Auto-SMS Card
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                         border = BorderStroke(
                             1.dp,
-                            if (snapshot.autoSmsEnabled && hasContact) MaterialTheme.colorScheme.primary
+                            if (snapshot.autoSmsEnabled && hasRecipients) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                         ),
                         modifier = Modifier.fillMaxWidth()
@@ -601,8 +819,8 @@ fun ActiveTripScreen(
                         ) {
                             Surface(
                                 onClick = {
-                                    if (!hasContact) {
-                                        showSmsContactDialog = true
+                                    if (!hasRecipients) {
+                                        showContactsManager = true
                                     } else if (!snapshot.autoSmsEnabled) {
                                         if (hasSmsPermission()) {
                                             onToggleAutoSms(true)
@@ -619,7 +837,7 @@ fun ActiveTripScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .semantics(mergeDescendants = true) {
-                                        stateDescription = if (snapshot.autoSmsEnabled && hasContact) {
+                                        stateDescription = if (snapshot.autoSmsEnabled && hasRecipients) {
                                             localized(isArabic, "مفعّل", "On")
                                         } else {
                                             localized(isArabic, "متوقف", "Off")
@@ -640,21 +858,22 @@ fun ActiveTripScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = localized(isArabic, "رسائل SMS التلقائية للرحلة", "Auto-SMS Trip Sharing"),
+                                            text = localized(isArabic, "رسائل SMS التلقائية للرحلة", "Automatic Trip SMS"),
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                         Text(
-                                            text = if (hasContact) {
+                                            text = if (hasRecipients) {
                                                 snapshot.lastSmsStatusNote ?: localized(
                                                     isArabic,
-                                                    "إلى: $recipientLabel • المرسل: ${snapshot.smsSentCount}",
-                                                    "To: $recipientLabel • Sent: ${snapshot.smsSentCount}"
+                                                    "جهات مفعّلة: $activeRecipientCount • المرسل: ${snapshot.smsSentCount}" +
+                                                        if (snapshot.pendingRetrySmsCount > 0) " • بالانتظار: ${snapshot.pendingRetrySmsCount}" else "",
+                                                    "Enabled contacts: $activeRecipientCount • Sent: ${snapshot.smsSentCount}"
                                                 )
                                             } else {
                                                 localized(
                                                     isArabic,
-                                                    "أضف جهة اتصال لتفعيل إرسال الموقع وموعد الوصول تلقائياً",
-                                                    "Add a contact to send location & ETA automatically"
+                                                    "أضف جهة اتصال واحدة أو أكثر لتفعيل الإرسال التلقائي",
+                                                    "Add one or more contacts to enable automatic SMS"
                                                 )
                                             },
                                             style = MaterialTheme.typography.bodyMedium,
@@ -662,7 +881,7 @@ fun ActiveTripScreen(
                                         )
                                     }
                                     Switch(
-                                        checked = snapshot.autoSmsEnabled && hasContact,
+                                        checked = snapshot.autoSmsEnabled && hasRecipients,
                                         onCheckedChange = null
                                     )
                                 }
@@ -673,20 +892,16 @@ fun ActiveTripScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 OutlinedButton(
-                                    onClick = { showSmsContactDialog = true },
+                                    onClick = { showContactsManager = true },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = 50.dp)
                                 ) {
-                                    Icon(imageVector = Icons.Default.PersonAdd, contentDescription = null)
+                                    Icon(imageVector = Icons.Default.Contacts, contentDescription = null)
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (hasContact) {
-                                            localized(isArabic, "تغيير الرقم", "Change Contact")
-                                        } else {
-                                            localized(isArabic, "إضافة جهة اتصال", "Add Contact")
-                                        },
+                                        text = localized(isArabic, "إدارة جهات الاتصال", "Manage Contacts"),
                                         style = MaterialTheme.typography.labelLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -695,8 +910,8 @@ fun ActiveTripScreen(
 
                                 Button(
                                     onClick = {
-                                        if (!hasContact) {
-                                            showSmsContactDialog = true
+                                        if (!hasRecipients) {
+                                            showContactsManager = true
                                         } else if (hasSmsPermission()) {
                                             onSendSmsNow()
                                         } else {
@@ -704,7 +919,7 @@ fun ActiveTripScreen(
                                             smsPermissionLauncher.launch(smsPermissionsArray)
                                         }
                                     },
-                                    enabled = hasContact,
+                                    enabled = hasRecipients && !isPaused,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -713,7 +928,7 @@ fun ActiveTripScreen(
                                     Icon(imageVector = Icons.Default.Sms, contentDescription = null)
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = localized(isArabic, "إرسال SMS الآن", "Send SMS Now"),
+                                        text = localized(isArabic, "إرسال تحديث الآن", "Send SMS Now"),
                                         style = MaterialTheme.typography.labelLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -721,7 +936,7 @@ fun ActiveTripScreen(
                                 }
                             }
 
-                            if (snapshot.lastSmsBlockedByOem && hasContact) {
+                            if (snapshot.lastSmsBlockedByOem && hasRecipients) {
                                 OutlinedButton(
                                     onClick = onOpenSmsComposerFallback,
                                     shape = RoundedCornerShape(12.dp),
@@ -734,7 +949,7 @@ fun ActiveTripScreen(
                                     Text(
                                         text = localized(
                                             isArabic,
-                                            "فتح في تطبيق الرسائل لإرسالها فوراً",
+                                            "فتح في تطبيق الرسائل لإرسالها فورًا",
                                             "Open in Messages App to Send"
                                         ),
                                         style = MaterialTheme.typography.labelLarge
@@ -744,7 +959,7 @@ fun ActiveTripScreen(
                         }
                     }
 
-                    // 7. Live Periodic Current-Place Speech Toggle & Interval Dropdown
+                    // 8. Live Periodic Current-Place Speech Toggle & Interval Dropdown
                     Card(
                         onClick = {
                             onUpdatePeriodicAnnouncement(
@@ -772,7 +987,7 @@ fun ActiveTripScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = localized(isArabic, "نطق المكان الحالي تلقائياً", "Auto-Speak Current Place"),
+                                    text = localized(isArabic, "نطق المكان الحالي دوريًا", "Periodic Place Speech"),
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
@@ -783,7 +998,7 @@ fun ActiveTripScreen(
                                             "Every ${snapshot.periodicAnnouncementIntervalMinutes} min"
                                         )
                                     } else {
-                                        localized(isArabic, "متوقف حالياً", "Currently off")
+                                        localized(isArabic, "متوقف حاليًا", "Currently off")
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -817,7 +1032,7 @@ fun ActiveTripScreen(
                         )
                     }
 
-                    // 8. Demo Simulation Tools — Clean 2-Column Row (only in Demo Mode)
+                    // 9. Demo Simulation Tools (only in Demo Mode)
                     if (snapshot.config.isSimulatedDemo) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -854,7 +1069,7 @@ fun ActiveTripScreen(
                                 Icon(imageVector = Icons.Default.Traffic, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = localized(isArabic, "محاكاة زحام", "Traffic Demo"),
+                                    text = localized(isArabic, "محاكاة تأخير", "Delay Demo"),
                                     style = MaterialTheme.typography.labelLarge,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -863,7 +1078,7 @@ fun ActiveTripScreen(
                         }
                     }
 
-                    // 9. Triggered Alerts Log
+                    // 10. Triggered Alerts Log
                     if (snapshot.firedAlerts.isNotEmpty()) {
                         AccessibleSectionHeader(
                             title = localized(isArabic, "التنبيهات التي صدرت", "Triggered Alerts")
@@ -875,134 +1090,90 @@ fun ActiveTripScreen(
 
                     Spacer(modifier = Modifier.height(20.dp))
                 }
-
-                if (showSmsContactDialog) {
-                    LiveSmsContactDialog(
-                        isArabic = isArabic,
-                        initialName = snapshot.config.smsContactName,
-                        initialPhone = snapshot.config.smsContactPhone,
-                        onDismiss = { showSmsContactDialog = false },
-                        onSaveAndEnable = { name, phone ->
-                            if (phone.isBlank()) {
-                                onUpdateSmsContact("", "", false)
-                                showSmsContactDialog = false
-                            } else if (hasSmsPermission()) {
-                                onUpdateSmsContact(name, phone, true)
-                                showSmsContactDialog = false
-                            } else {
-                                pendingContactName = name
-                                pendingContactPhone = phone
-                                pendingSmsAction = "save_and_enable"
-                                smsPermissionLauncher.launch(smsPermissionsArray)
-                            }
-                        }
-                    )
-                }
             }
+        }
+    }
+
+    if (showContactsManager) {
+        ContactsManagerDialog(
+            isArabic = isArabic,
+            contacts = tripContacts,
+            onAddOrUpdateContact = onAddOrUpdateContact,
+            onToggleContactEnabled = onToggleContactEnabled,
+            onDeleteContact = onDeleteContact,
+            onDismiss = { showContactsManager = false }
+        )
+    }
+}
+
+@Composable
+private fun TripMetricRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    emphasizeValue: Boolean = false
+) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = if (emphasizeValue) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+                color = if (emphasizeValue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
 
 @Composable
-private fun LiveSmsContactDialog(
-    isArabic: Boolean,
-    initialName: String,
-    initialPhone: String,
-    onDismiss: () -> Unit,
-    onSaveAndEnable: (name: String, phone: String) -> Unit
+private fun DistanceMetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    var name by remember { mutableStateOf(initialName) }
-    var phone by remember { mutableStateOf(initialPhone) }
-
-    val contactPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val uri = result.data?.data ?: return@rememberLauncherForActivityResult
-            val picked = resolveLiveContactFromUri(context, uri)
-            if (picked != null) {
-                name = picked.first
-                phone = picked.second
-            }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier.semantics(mergeDescendants = true) {}
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = localized(isArabic, "جهة اتصال رسائل SMS", "SMS Contact for This Trip"),
-                style = MaterialTheme.typography.headlineSmall
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val pickIntent = Intent(
-                            Intent.ACTION_PICK,
-                            ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-                        )
-                        runCatching { contactPickerLauncher.launch(pickIntent) }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 50.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Contacts, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(localized(isArabic, "اختيار من جهات الاتصال", "Pick from Contacts"))
-                }
-
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text(localized(isArabic, "الاسم (اختياري)", "Name (Optional)")) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    label = { Text(localized(isArabic, "رقم الهاتف", "Phone Number")) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSaveAndEnable(name.trim(), phone.trim()) }) {
-                Text(localized(isArabic, "حفظ وتفعيل SMS", "Save & Enable SMS"))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(localized(isArabic, "إلغاء", "Cancel"))
-            }
-        }
-    )
-}
-
-private fun resolveLiveContactFromUri(context: Context, uri: Uri): Pair<String, String>? {
-    return runCatching {
-        val projection = arrayOf(
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-            ContactsContract.CommonDataKinds.Phone.NUMBER
-        )
-        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
-                if (number.isNotBlank()) name to number else null
-            } else null
-        }
-    }.getOrNull()
 }
 
 @Composable

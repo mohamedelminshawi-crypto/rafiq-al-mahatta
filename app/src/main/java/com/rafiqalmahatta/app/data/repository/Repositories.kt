@@ -72,6 +72,28 @@ class TripHistoryRepository(
     suspend fun clearAll() = dao.clearAll()
 }
 
+class TripContactRepository(
+    private val dao: com.rafiqalmahatta.app.data.local.TripContactDao
+) {
+    val contacts: Flow<List<com.rafiqalmahatta.app.domain.model.TripContact>> =
+        dao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    suspend fun getAllOnce(): List<com.rafiqalmahatta.app.domain.model.TripContact> =
+        dao.getAllOnce().map { it.toDomain() }
+
+    suspend fun getEnabledOnce(): List<com.rafiqalmahatta.app.domain.model.TripContact> =
+        dao.getEnabledOnce().map { it.toDomain() }
+
+    suspend fun upsert(contact: com.rafiqalmahatta.app.domain.model.TripContact): Long =
+        dao.upsert(com.rafiqalmahatta.app.data.local.TripContactEntity.fromDomain(contact))
+
+    suspend fun setEnabled(id: Long, enabled: Boolean) =
+        dao.setEnabled(id, enabled)
+
+    suspend fun delete(contact: com.rafiqalmahatta.app.domain.model.TripContact) =
+        dao.delete(com.rafiqalmahatta.app.data.local.TripContactEntity.fromDomain(contact))
+}
+
 /**
  * Process-scoped state holder connecting [com.rafiqalmahatta.app.service.TripTrackingService]
  * with Compose ViewModels without leaking Activity references.
@@ -84,8 +106,15 @@ class ActiveTripRepository {
      * Discrete high-value accessibility events (trip started, mode switched, alert fired,
      * snoozed, stopped) — never emitted on routine GPS ticks so TalkBack is not spammed.
      */
-    private val _accessibilityEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _accessibilityEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val accessibilityEvents: SharedFlow<String> = _accessibilityEvents.asSharedFlow()
+
+    /**
+     * One-shot signal emitted strictly ONCE after verified arrival completes trip recording,
+     * instructing the UI to auto-close the Active Trip screen and return to Home cleanly.
+     */
+    private val _tripAutoClosedEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val tripAutoClosedEvents: SharedFlow<String> = _tripAutoClosedEvents.asSharedFlow()
 
     fun setActive(snapshot: TripSnapshot) {
         _tripState.value = TripState.Active(snapshot)
@@ -104,5 +133,9 @@ class ActiveTripRepository {
 
     fun emitAccessibilityAnnouncement(message: String) {
         _accessibilityEvents.tryEmit(message)
+    }
+
+    fun emitTripAutoClosed(destinationName: String) {
+        _tripAutoClosedEvents.tryEmit(destinationName)
     }
 }

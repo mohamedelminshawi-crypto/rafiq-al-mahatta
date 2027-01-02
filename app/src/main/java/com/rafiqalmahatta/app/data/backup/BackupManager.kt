@@ -86,9 +86,20 @@ object BackupManager {
                 put("smsDistanceStepMeters", preferences.smsDistanceStepMeters)
                 put("smsEtaChangeThresholdMinutes", preferences.smsEtaChangeThresholdMinutes)
                 put("smsOnStatusChange", preferences.smsOnStatusChange)
+                put("smsSendOnTripStart", preferences.smsSendOnTripStart)
+                put("smsSendOnQuarterDistance", preferences.smsSendOnQuarterDistance)
+                put("smsSendOnHalfDistance", preferences.smsSendOnHalfDistance)
+                put("smsSendOnDelay", preferences.smsSendOnDelay)
+                put("smsSendOnArrival", preferences.smsSendOnArrival)
+                put("tripStartSoundEnabled", preferences.tripStartSoundEnabled)
+                put("stageVoiceAnnouncementsEnabled", preferences.stageVoiceAnnouncementsEnabled)
+                put("effectsVolumePercent", preferences.effectsVolumePercent.toDouble())
                 put("trafficDelayAlertsEnabled", preferences.trafficDelayAlertsEnabled)
                 put("trafficDelayThresholdMinutes", preferences.trafficDelayThresholdMinutes)
                 put("updateManifestUrl", preferences.updateManifestUrl)
+                put("autoCheckUpdatesOnLaunch", preferences.autoCheckUpdatesOnLaunch)
+                put("autoDownloadUpdates", preferences.autoDownloadUpdates)
+                put("updateNotificationsEnabled", preferences.updateNotificationsEnabled)
                 put("fontScale", preferences.fontScale.toDouble())
             }
         )
@@ -178,10 +189,22 @@ object BackupManager {
                     smsDistanceStepMeters = p.optInt("smsDistanceStepMeters", fallbackPrefs.smsDistanceStepMeters).coerceIn(0, 50_000),
                     smsEtaChangeThresholdMinutes = p.optInt("smsEtaChangeThresholdMinutes", fallbackPrefs.smsEtaChangeThresholdMinutes).coerceIn(0, 60),
                     smsOnStatusChange = p.optBoolean("smsOnStatusChange", fallbackPrefs.smsOnStatusChange),
+                    smsSendOnTripStart = p.optBoolean("smsSendOnTripStart", fallbackPrefs.smsSendOnTripStart),
+                    smsSendOnQuarterDistance = p.optBoolean("smsSendOnQuarterDistance", fallbackPrefs.smsSendOnQuarterDistance),
+                    smsSendOnHalfDistance = p.optBoolean("smsSendOnHalfDistance", fallbackPrefs.smsSendOnHalfDistance),
+                    smsSendOnDelay = p.optBoolean("smsSendOnDelay", fallbackPrefs.smsSendOnDelay),
+                    smsSendOnArrival = p.optBoolean("smsSendOnArrival", fallbackPrefs.smsSendOnArrival),
+                    tripStartSoundEnabled = p.optBoolean("tripStartSoundEnabled", fallbackPrefs.tripStartSoundEnabled),
+                    stageVoiceAnnouncementsEnabled = p.optBoolean("stageVoiceAnnouncementsEnabled", fallbackPrefs.stageVoiceAnnouncementsEnabled),
+                    effectsVolumePercent = p.optDouble("effectsVolumePercent", fallbackPrefs.effectsVolumePercent.toDouble())
+                        .toFloat().coerceIn(0.10f, 1.0f),
                     trafficDelayAlertsEnabled = p.optBoolean("trafficDelayAlertsEnabled", fallbackPrefs.trafficDelayAlertsEnabled),
                     trafficDelayThresholdMinutes = p.optInt("trafficDelayThresholdMinutes", fallbackPrefs.trafficDelayThresholdMinutes)
                         .coerceIn(2, 20),
                     updateManifestUrl = p.optString("updateManifestUrl", fallbackPrefs.updateManifestUrl).trim(),
+                    autoCheckUpdatesOnLaunch = p.optBoolean("autoCheckUpdatesOnLaunch", fallbackPrefs.autoCheckUpdatesOnLaunch),
+                    autoDownloadUpdates = p.optBoolean("autoDownloadUpdates", fallbackPrefs.autoDownloadUpdates),
+                    updateNotificationsEnabled = p.optBoolean("updateNotificationsEnabled", fallbackPrefs.updateNotificationsEnabled),
                     fontScale = p.optDouble("fontScale", fallbackPrefs.fontScale.toDouble())
                         .toFloat().coerceIn(0.85f, 1.45f)
                 )

@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -144,6 +145,7 @@ private fun RafiqApp(
     val availableTtsEngines by viewModel.availableTtsEngines.collectAsStateWithLifecycle()
     val tripState by viewModel.tripState.collectAsStateWithLifecycle()
     val tripHistory by viewModel.tripHistory.collectAsStateWithLifecycle()
+    val tripContacts by viewModel.tripContacts.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
@@ -158,6 +160,12 @@ private fun RafiqApp(
     val nearbyLandmarksError by viewModel.nearbyLandmarksError.collectAsStateWithLifecycle()
     val sharedLocationNotice by viewModel.sharedLocationNotice.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val dismissedUpdateVersion by viewModel.dismissedUpdateVersion.collectAsStateWithLifecycle()
+    val startupSplashState by viewModel.startupSplashState.collectAsStateWithLifecycle()
+    val splashDismissed by viewModel.splashDismissed.collectAsStateWithLifecycle()
+
+    var pendingSettingsSection by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var focusHomeTitleTrigger by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     val isArabic = AnnouncementFormatter.isArabic(preferences.language)
     val layoutDirection = if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -166,8 +174,20 @@ private fun RafiqApp(
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in listOf(Routes.SEARCH, Routes.FAVORITES, Routes.SETTINGS)
 
+    // Auto-close Active Trip screen strictly once upon verified arrival & return focus to Home heading
+    LaunchedEffect(Unit) {
+        viewModel.tripAutoClosedEvents.collect { _ ->
+            focusHomeTitleTrigger++
+            navController.navigate(Routes.SEARCH) {
+                popUpTo(Routes.SEARCH) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
     LaunchedEffect(incomingShare?.eventId) {
         val payload = incomingShare ?: return@LaunchedEffect
+        viewModel.dismissStartupSplash()
         viewModel.handleIncomingSharedText(payload.rawText, payload.subject)
         onConsumeIncomingShare()
         if (currentRoute != Routes.SEARCH) {
@@ -193,6 +213,18 @@ private fun RafiqApp(
         LocalLayoutDirection provides layoutDirection,
         LocalDensity provides scaledDensity
     ) {
+        if (!splashDismissed && tripState !is com.rafiqalmahatta.app.domain.model.TripState.Active && incomingShare == null) {
+            com.rafiqalmahatta.app.ui.branding.StartupSplashUpdateScreen(
+                isArabic = isArabic,
+                splashState = startupSplashState,
+                onContinueToApp = {
+                    viewModel.dismissStartupSplash()
+                    focusHomeTitleTrigger++
+                }
+            )
+            return@CompositionLocalProvider
+        }
+
         Scaffold(
             bottomBar = {
                 if (showBottomBar) {
@@ -248,6 +280,13 @@ private fun RafiqApp(
                         isLocatingNearbyLandmarks = isLocatingNearbyLandmarks,
                         nearbyLandmarksError = nearbyLandmarksError,
                         sharedLocationNotice = sharedLocationNotice,
+                        focusHomeTitleTrigger = focusHomeTitleTrigger,
+                        appUpdateState = appUpdateState,
+                        updateNotificationsEnabled = preferences.updateNotificationsEnabled,
+                        dismissedUpdateVersion = dismissedUpdateVersion,
+                        onDownloadUpdate = viewModel::downloadAppUpdate,
+                        onInstallPreparedApk = viewModel::installPreparedApk,
+                        onDismissUpdateForSession = viewModel::dismissUpdateBannerForSession,
                         onClearSharedLocationNotice = viewModel::clearSharedLocationNotice,
                         onLocateAndSpeakWhereAmI = viewModel::locateAndSpeakWhereAmI,
                         onSaveWhereAmIToFavorites = { viewModel.saveWhereAmIToFavorites() },
@@ -299,6 +338,9 @@ private fun RafiqApp(
                         preferences = preferences,
                         availableTtsEngines = availableTtsEngines,
                         tripHistory = tripHistory,
+                        tripContacts = tripContacts,
+                        initialSectionName = pendingSettingsSection,
+                        onConsumeInitialSection = { pendingSettingsSection = null },
                         isTestingAudio = isTestingAudio,
                         isTestingInternalChime = isTestingInternalChime,
                         appUpdateState = appUpdateState,
@@ -318,12 +360,27 @@ private fun RafiqApp(
                         onUpdateFontScale = viewModel::updateFontScale,
                         onUpdateAutoSmsEnabled = viewModel::updateAutoSmsEnabled,
                         onUpdateSmsContact = viewModel::updateSmsContact,
+                        onAddOrUpdateTripContact = viewModel::addOrUpdateTripContact,
+                        onToggleTripContactEnabled = viewModel::toggleTripContactEnabled,
+                        onDeleteTripContact = viewModel::deleteTripContact,
+                        onUpdateSmsSendOnTripStart = viewModel::updateSmsSendOnTripStart,
+                        onUpdateSmsSendOnQuarterDistance = viewModel::updateSmsSendOnQuarterDistance,
+                        onUpdateSmsSendOnHalfDistance = viewModel::updateSmsSendOnHalfDistance,
+                        onUpdateSmsSendOnDelay = viewModel::updateSmsSendOnDelay,
+                        onUpdateSmsSendOnArrival = viewModel::updateSmsSendOnArrival,
+                        onUpdateTripStartSoundEnabled = viewModel::updateTripStartSoundEnabled,
+                        onUpdateStageVoiceAnnouncementsEnabled = viewModel::updateStageVoiceAnnouncementsEnabled,
+                        onUpdateEffectsVolumePercent = viewModel::updateEffectsVolumePercent,
+                        onPreviewTripStartSound = viewModel::previewTripStartSoundEffect,
                         onUpdateSmsDistanceStepMeters = viewModel::updateSmsDistanceStepMeters,
                         onUpdateSmsEtaChangeThresholdMinutes = viewModel::updateSmsEtaChangeThresholdMinutes,
                         onUpdateSmsOnStatusChange = viewModel::updateSmsOnStatusChange,
                         onSendTestSms = viewModel::sendTestSms,
                         onUpdateTrafficDelayAlertsEnabled = viewModel::updateTrafficDelayAlertsEnabled,
                         onUpdateTrafficDelayThresholdMinutes = viewModel::updateTrafficDelayThresholdMinutes,
+                        onUpdateAutoCheckUpdatesOnLaunch = viewModel::updateAutoCheckUpdatesOnLaunch,
+                        onUpdateAutoDownloadUpdates = viewModel::updateAutoDownloadUpdates,
+                        onUpdateUpdateNotificationsEnabled = viewModel::updateUpdateNotificationsEnabled,
                         onUpdateManifestUrl = viewModel::updateUpdateManifestUrl,
                         onCheckForUpdates = viewModel::checkForAppUpdates,
                         onDownloadUpdate = viewModel::downloadAppUpdate,
@@ -360,6 +417,8 @@ private fun RafiqApp(
                             isArabic = isArabic,
                             place = place,
                             defaultPreferences = preferences,
+                            isTripAlreadyActive = tripState is com.rafiqalmahatta.app.domain.model.TripState.Active,
+                            enabledContactsCount = tripContacts.count { it.isEnabled && it.phoneNumber.isNotBlank() },
                             isTestingAudio = isTestingAudio,
                             isTestingInternalChime = isTestingInternalChime,
                             onTestInternalChime = { channel ->
@@ -376,9 +435,10 @@ private fun RafiqApp(
                             },
                             onNavigateBack = { navController.popBackStack() },
                             onStartTripConfirmed = { config ->
-                                viewModel.startTrip(context, config)
-                                navController.navigate(Routes.ACTIVE) {
-                                    popUpTo(Routes.SEARCH)
+                                if (viewModel.startTrip(context, config)) {
+                                    navController.navigate(Routes.ACTIVE) {
+                                        popUpTo(Routes.SEARCH)
+                                    }
                                 }
                             }
                         )
@@ -389,8 +449,20 @@ private fun RafiqApp(
                     ActiveTripScreen(
                         isArabic = isArabic,
                         tripState = tripState,
+                        tripContacts = tripContacts,
                         isReadingAloud = isTestingAudio,
                         keepScreenOn = preferences.keepScreenOnDuringTrip,
+                        onPauseTrip = { viewModel.pauseTrip(context) },
+                        onResumeTrip = { viewModel.resumeTrip(context) },
+                        onAddOrUpdateContact = viewModel::addOrUpdateTripContact,
+                        onToggleContactEnabled = viewModel::toggleTripContactEnabled,
+                        onDeleteContact = viewModel::deleteTripContact,
+                        onOpenAlertSettings = {
+                            pendingSettingsSection = "SMS_TRAFFIC"
+                            navController.navigate(Routes.SETTINGS) {
+                                launchSingleTop = true
+                            }
+                        },
                         onReadStatusAloud = viewModel::readActiveTripStatusAloud,
                         onSilenceCurrentAlert = { viewModel.silenceActiveAlert(context) },
                         onUpdatePeriodicAnnouncement = { enabled, interval ->
@@ -406,6 +478,7 @@ private fun RafiqApp(
                         onSnooze = { viewModel.snoozeTrip(context) },
                         onStopTrip = {
                             viewModel.stopTrip(context)
+                            focusHomeTitleTrigger++
                             navController.navigate(Routes.SEARCH) {
                                 popUpTo(Routes.SEARCH) { inclusive = true }
                             }

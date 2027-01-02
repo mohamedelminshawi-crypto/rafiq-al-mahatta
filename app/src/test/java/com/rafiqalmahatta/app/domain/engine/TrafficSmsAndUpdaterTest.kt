@@ -104,27 +104,38 @@ class TrafficSmsAndUpdaterTest {
             assertFalse("Unreplaced placeholder in arrival variant $idx", msg.contains("{"))
         }
 
-        // Verify non-repeating randomized selection yields different phrasings across consecutive events
-        val rng = Random(42)
-        val first = AutoSmsFormatter.formatTripSms(
-            reason = SmsUpdateReason.TRIP_STARTED,
+        // Verify Quarter (25%) and Half (50%) MSA templates
+        val quarterMsg = AutoSmsFormatter.formatTripSms(
+            reason = SmsUpdateReason.QUARTER_DISTANCE,
             destinationName = "محطة رمسيس",
-            currentPlaceName = "المعادي",
+            currentPlaceName = "محطة بنها",
             currentLocation = loc,
-            estimatedMinutesRemaining = 20,
-            remainingDistanceMeters = 6_000.0,
-            random = rng
+            estimatedMinutesRemaining = 45,
+            remainingDistanceMeters = 35_000.0,
+            language = AppLanguage.ARABIC,
+            nowMillis = now
         )
-        val second = AutoSmsFormatter.formatTripSms(
-            reason = SmsUpdateReason.TRIP_STARTED,
+        assertTrue(quarterMsg.contains("ربع المسافة"))
+        assertTrue(quarterMsg.contains("محطة رمسيس"))
+        assertTrue(quarterMsg.contains("محطة بنها"))
+        assertFalse(quarterMsg.contains("رفيق المحطة"))
+        assertFalse(quarterMsg.contains("{"))
+
+        val halfMsg = AutoSmsFormatter.formatTripSms(
+            reason = SmsUpdateReason.HALF_DISTANCE,
             destinationName = "محطة رمسيس",
-            currentPlaceName = "المعادي",
+            currentPlaceName = "محطة طنطا",
             currentLocation = loc,
-            estimatedMinutesRemaining = 20,
-            remainingDistanceMeters = 6_000.0,
-            random = rng
+            estimatedMinutesRemaining = 30,
+            remainingDistanceMeters = 22_000.0,
+            language = AppLanguage.ARABIC,
+            nowMillis = now
         )
-        assertNotEquals("Consecutive random selections should vary naturally", first, second)
+        assertTrue(halfMsg.contains("نصف المسافة"))
+        assertTrue(halfMsg.contains("محطة رمسيس"))
+        assertTrue(halfMsg.contains("محطة طنطا"))
+        assertFalse(halfMsg.contains("رفيق المحطة"))
+        assertFalse(halfMsg.contains("{"))
     }
 
     @Test

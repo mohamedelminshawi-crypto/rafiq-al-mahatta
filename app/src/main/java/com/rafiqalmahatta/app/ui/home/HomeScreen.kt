@@ -7,7 +7,9 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -129,6 +131,13 @@ fun SearchHomeScreen(
     isLocatingNearbyLandmarks: Boolean = false,
     nearbyLandmarksError: String? = null,
     sharedLocationNotice: String? = null,
+    focusHomeTitleTrigger: Int = 0,
+    appUpdateState: com.rafiqalmahatta.app.update.AppUpdateState = com.rafiqalmahatta.app.update.AppUpdateState.Idle,
+    updateNotificationsEnabled: Boolean = true,
+    dismissedUpdateVersion: String? = null,
+    onDownloadUpdate: (com.rafiqalmahatta.app.update.AppReleaseInfo) -> Unit = {},
+    onInstallPreparedApk: (java.io.File) -> Boolean = { false },
+    onDismissUpdateForSession: (String) -> Unit = {},
     onClearSharedLocationNotice: () -> Unit = {},
     onLocateAndSpeakWhereAmI: () -> Unit,
     onSaveWhereAmIToFavorites: () -> Unit,
@@ -153,9 +162,17 @@ fun SearchHomeScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val clipboardManager = LocalClipboardManager.current
+    val homeTitleFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var showAddPlaceDialog by remember { mutableStateOf(false) }
+    var showUpdateDetailsDialog by remember { mutableStateOf<com.rafiqalmahatta.app.update.AppReleaseInfo?>(null) }
     var askedFineLocationUpgrade by remember { mutableStateOf(false) }
     var pendingLocationAction by remember { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(focusHomeTitleTrigger) {
+        if (focusHomeTitleTrigger > 0) {
+            runCatching { homeTitleFocusRequester.requestFocus() }
+        }
+    }
 
     val dismissKeyboard: () -> Unit = {
         keyboardController?.hide()
@@ -230,7 +247,11 @@ fun SearchHomeScreen(
                     Text(
                         text = localized(isArabic, "رفيق المحطة — البحث", "Rafiq Al-Mahatta — Search"),
                         style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.semantics { heading() }
+                        modifier = Modifier
+                            .let { mod ->
+                                importFocusModifier(mod, homeTitleFocusRequester)
+                            }
+                            .semantics { heading() }
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -269,6 +290,154 @@ fun SearchHomeScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 0. Accessible App Update Banner (when automatic startup check finds a newer version)
+            if (updateNotificationsEnabled) {
+                when (val upd = appUpdateState) {
+                    is com.rafiqalmahatta.app.update.AppUpdateState.UpdateAvailable -> {
+                        if (dismissedUpdateVersion != upd.release.versionName) {
+                            item(key = "app_update_banner") {
+                                val sizeText = com.rafiqalmahatta.app.update.AppUpdateParser
+                                    .formatFileSize(upd.release.apkSizeBytes, isArabic)
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(14.dp)
+                                    ) {
+                                        Text(
+                                            text = localized(
+                                                isArabic,
+                                                "يتوفر تحديث جديد لتطبيق رفيق المحطة",
+                                                "New Update Available for Rafiq Al-Mahatta"
+                                            ),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.semantics { heading() }
+                                        )
+                                        Text(
+                                            text = localized(
+                                                isArabic,
+                                                "الإصدار الحالي: ${com.rafiqalmahatta.app.BuildConfig.VERSION_NAME} • الإصدار الجديد: ${upd.release.versionName}" +
+                                                    if (sizeText != null) " • الحجم: $sizeText" else "",
+                                                "Current: v${com.rafiqalmahatta.app.BuildConfig.VERSION_NAME} • New: v${upd.release.versionName}" +
+                                                    if (sizeText != null) " • Size: $sizeText" else ""
+                                            ),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Button(
+                                                onClick = { onDownloadUpdate(upd.release) },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                            ) {
+                                                Text(localized(isArabic, "تنزيل التحديث", "Download"))
+                                            }
+                                            OutlinedButton(
+                                                onClick = { showUpdateDetailsDialog = upd.release },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                            ) {
+                                                Text(localized(isArabic, "عرض التفاصيل", "Details"))
+                                            }
+                                        }
+                                        TextButton(
+                                            onClick = { onDismissUpdateForSession(upd.release.versionName) },
+                                            modifier = Modifier.align(Alignment.End)
+                                        ) {
+                                            Text(localized(isArabic, "تذكيري لاحقًا", "Remind Me Later"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is com.rafiqalmahatta.app.update.AppUpdateState.Downloading -> {
+                        item(key = "app_update_downloading") {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(14.dp)
+                                ) {
+                                    Text(
+                                        text = if (upd.progressPercent >= 0) {
+                                            localized(isArabic, "جارٍ تنزيل التحديث (${upd.release.versionName}): ${upd.progressPercent}%", "Downloading update (${upd.release.versionName}): ${upd.progressPercent}%")
+                                        } else {
+                                            localized(isArabic, "جارٍ تنزيل التحديث (${upd.release.versionName})...", "Downloading update (${upd.release.versionName})...")
+                                        },
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    if (upd.progressPercent >= 0) {
+                                        LinearProgressIndicator(
+                                            progress = { upd.progressPercent / 100f },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is com.rafiqalmahatta.app.update.AppUpdateState.ReadyToInstall -> {
+                        item(key = "app_update_ready") {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(14.dp)
+                                ) {
+                                    Text(
+                                        text = if (upd.deferredForActiveTrip) {
+                                            localized(
+                                                isArabic,
+                                                "اكتمل تنزيل التحديث (${upd.release.versionName}) وتم تأجيل التثبيت حتى انتهاء الرحلة النشطة.",
+                                                "Update (${upd.release.versionName}) downloaded and deferred until your active trip finishes."
+                                            )
+                                        } else {
+                                            localized(
+                                                isArabic,
+                                                "اكتمل تنزيل التحديث (${upd.release.versionName}) وجاهز للتثبيت.",
+                                                "Update (${upd.release.versionName}) is ready to install."
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Button(
+                                        onClick = { onInstallPreparedApk(upd.apkFile) },
+                                        enabled = tripState !is TripState.Active,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(localized(isArabic, "متابعة التثبيت الآن", "Proceed to Install"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
             // 1. Top Row: "المعالم القريبة" on the Right & "أين أنا الآن؟" on the Left (matching RTL/LTR visual positions)
             item(key = "where_am_i") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -959,7 +1128,93 @@ fun SearchHomeScreen(
             }
         )
     }
+
+    showUpdateDetailsDialog?.let { release ->
+        val sizeText = com.rafiqalmahatta.app.update.AppUpdateParser
+            .formatFileSize(release.apkSizeBytes, isArabic)
+        val notes = if (isArabic) release.changelogAr else release.changelogEn
+        AlertDialog(
+            onDismissRequest = { showUpdateDetailsDialog = null },
+            title = {
+                Text(
+                    text = localized(
+                        isArabic,
+                        "تفاصيل التحديث (${release.versionName})",
+                        "Update Details (v${release.versionName})"
+                    ),
+                    style = MaterialTheme.typography.headlineSmall
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = localized(
+                            isArabic,
+                            "الإصدار الحالي: ${com.rafiqalmahatta.app.BuildConfig.VERSION_NAME}",
+                            "Current version: v${com.rafiqalmahatta.app.BuildConfig.VERSION_NAME}"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = localized(
+                            isArabic,
+                            "الإصدار الجديد: ${release.versionName}",
+                            "New version: v${release.versionName}"
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (sizeText != null) {
+                        Text(
+                            text = localized(isArabic, "حجم التحديث: $sizeText", "Download size: $sizeText"),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (notes.isNotBlank()) {
+                        Text(
+                            text = localized(isArabic, "أهم التحسينات والإصلاحات:", "What's new:"),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = notes,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUpdateDetailsDialog = null
+                        onDownloadUpdate(release)
+                    }
+                ) {
+                    Text(localized(isArabic, "تنزيل التحديث", "Download Update"))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showUpdateDetailsDialog = null
+                        onDismissUpdateForSession(release.versionName)
+                    }
+                ) {
+                    Text(localized(isArabic, "تذكيري لاحقًا", "Remind Me Later"))
+                }
+            }
+        )
+    }
 }
+
+private fun importFocusModifier(
+    modifier: Modifier,
+    requester: androidx.compose.ui.focus.FocusRequester
+): Modifier = modifier
+    .focusRequester(requester)
+    .focusable()
 
 @Composable
 private fun ActiveTripQuickBanner(

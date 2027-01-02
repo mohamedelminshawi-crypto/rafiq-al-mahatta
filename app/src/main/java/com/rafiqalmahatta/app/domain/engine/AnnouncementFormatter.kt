@@ -121,6 +121,118 @@ object AnnouncementFormatter {
         }
     }
 
+    /**
+     * Exact spoken trip-start announcement played right after the calm trip-start sound effect.
+     * Uses only real available trip data and cleanly omits any field not yet available.
+     */
+    fun formatTripStartVoiceAnnouncement(
+        currentPlaceName: String?,
+        destinationName: String,
+        estimatedMinutesRemaining: Int?,
+        language: AppLanguage,
+        systemLocale: Locale = Locale.getDefault()
+    ): String {
+        val arabic = isArabic(language, systemLocale)
+        val cleanPlace = currentPlaceName?.trim()?.takeIf { it.isNotBlank() }
+        val cleanDest = destinationName.trim()
+        return if (arabic) {
+            buildString {
+                append("بدأت الرحلة بنجاح.")
+                if (cleanPlace != null) {
+                    append(" موقعك الحالي هو $cleanPlace.")
+                }
+                if (cleanDest.isNotBlank()) {
+                    append(" وجهتك المحددة هي $cleanDest.")
+                }
+                if (estimatedMinutesRemaining != null && estimatedMinutesRemaining > 0) {
+                    append(" والوقت المتوقع للوصول هو ${com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatDuration(estimatedMinutesRemaining, true)}.")
+                }
+                append(" نتمنى لك رحلة آمنة.")
+            }
+        } else {
+            buildString {
+                append("Trip started successfully.")
+                if (cleanPlace != null) {
+                    append(" Your current location is $cleanPlace.")
+                }
+                if (cleanDest.isNotBlank()) {
+                    append(" Your destination is $cleanDest.")
+                }
+                if (estimatedMinutesRemaining != null && estimatedMinutesRemaining > 0) {
+                    append(" Estimated travel time is ${com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatDuration(estimatedMinutesRemaining, false)}.")
+                }
+                append(" Have a safe trip.")
+            }
+        }
+    }
+
+    fun formatQuarterDistanceVoiceAnnouncement(
+        currentPlaceName: String?,
+        destinationName: String,
+        estimatedMinutesRemaining: Int?,
+        language: AppLanguage,
+        systemLocale: Locale = Locale.getDefault()
+    ): String {
+        val arabic = isArabic(language, systemLocale)
+        val cleanPlace = currentPlaceName?.trim()?.takeIf { it.isNotBlank() }
+        return if (arabic) {
+            buildString {
+                append("لقد قطعت ربع المسافة نحو $destinationName.")
+                if (cleanPlace != null) append(" موقعك الحالي هو $cleanPlace.")
+                if (estimatedMinutesRemaining != null && estimatedMinutesRemaining > 0) {
+                    append(" والمدة المتبقية للوصول حوالي ${com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatDuration(estimatedMinutesRemaining, true)}.")
+                }
+            }
+        } else {
+            buildString {
+                append("You have completed a quarter of your trip to $destinationName.")
+                if (cleanPlace != null) append(" Current location: $cleanPlace.")
+                if (estimatedMinutesRemaining != null && estimatedMinutesRemaining > 0) {
+                    append(" About ${com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatDuration(estimatedMinutesRemaining, false)} remaining.")
+                }
+            }
+        }
+    }
+
+    fun formatHalfDistanceVoiceAnnouncement(
+        currentPlaceName: String?,
+        destinationName: String,
+        estimatedMinutesRemaining: Int?,
+        language: AppLanguage,
+        systemLocale: Locale = Locale.getDefault()
+    ): String {
+        val arabic = isArabic(language, systemLocale)
+        val cleanPlace = currentPlaceName?.trim()?.takeIf { it.isNotBlank() }
+        return if (arabic) {
+            buildString {
+                append("لقد وصلت إلى منتصف الرحلة نحو $destinationName.")
+                if (cleanPlace != null) append(" موقعك الحالي هو $cleanPlace.")
+                if (estimatedMinutesRemaining != null && estimatedMinutesRemaining > 0) {
+                    append(" والمدة المتبقية للوصول حوالي ${com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatDuration(estimatedMinutesRemaining, true)}.")
+                }
+            }
+        } else {
+            buildString {
+                append("You have reached the halfway point to $destinationName.")
+                if (cleanPlace != null) append(" Current location: $cleanPlace.")
+                if (estimatedMinutesRemaining != null && estimatedMinutesRemaining > 0) {
+                    append(" About ${com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatDuration(estimatedMinutesRemaining, false)} remaining.")
+                }
+            }
+        }
+    }
+
+    fun formatArrivalAutoCloseVoiceAnnouncement(
+        language: AppLanguage,
+        systemLocale: Locale = Locale.getDefault()
+    ): String {
+        return if (isArabic(language, systemLocale)) {
+            "تم الوصول إلى وجهتك بنجاح، وانتهت الرحلة. جارٍ العودة إلى الشاشة الرئيسية."
+        } else {
+            "You have arrived at your destination safely, and the trip is complete. Returning to the home screen."
+        }
+    }
+
     fun formatDistance(
         meters: Double,
         language: AppLanguage,

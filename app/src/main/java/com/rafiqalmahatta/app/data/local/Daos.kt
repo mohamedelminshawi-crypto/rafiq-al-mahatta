@@ -54,3 +54,24 @@ interface AlertPreferencesDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: AlertPreferencesEntity)
 }
+
+@Dao
+interface TripContactDao {
+    @Query("SELECT * FROM trip_contacts ORDER BY isEnabled DESC, createdAtMillis ASC, id ASC")
+    fun observeAll(): Flow<List<TripContactEntity>>
+
+    @Query("SELECT * FROM trip_contacts ORDER BY isEnabled DESC, createdAtMillis ASC, id ASC")
+    suspend fun getAllOnce(): List<TripContactEntity>
+
+    @Query("SELECT * FROM trip_contacts WHERE isEnabled = 1 ORDER BY createdAtMillis ASC, id ASC")
+    suspend fun getEnabledOnce(): List<TripContactEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: TripContactEntity): Long
+
+    @Query("UPDATE trip_contacts SET isEnabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
+
+    @Delete
+    suspend fun delete(entity: TripContactEntity)
+}

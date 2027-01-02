@@ -49,9 +49,31 @@ class MainViewModel(
     val tripHistory: StateFlow<List<TripHistoryEntry>> = container.tripHistoryRepository.recentTrips
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val tripContacts: StateFlow<List<com.rafiqalmahatta.app.domain.model.TripContact>> =
+        container.tripContactRepository.contacts
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val accessibilityEvents: SharedFlow<String> = container.activeTripRepository.accessibilityEvents
 
+    val tripAutoClosedEvents: SharedFlow<String> = container.activeTripRepository.tripAutoClosedEvents
+
     val availableTtsEngines: StateFlow<List<TtsEngineInfo>> = container.alertAudioManager.availableTtsEngines
+
+    private val _dismissedUpdateVersion = MutableStateFlow<String?>(null)
+    val dismissedUpdateVersion: StateFlow<String?> = _dismissedUpdateVersion.asStateFlow()
+
+    private val _startupSplashState = MutableStateFlow<com.rafiqalmahatta.app.ui.branding.StartupSplashState>(
+        com.rafiqalmahatta.app.ui.branding.StartupSplashState.Checking
+    )
+    val startupSplashState: StateFlow<com.rafiqalmahatta.app.ui.branding.StartupSplashState> =
+        _startupSplashState.asStateFlow()
+
+    private val _splashDismissed = MutableStateFlow(false)
+    val splashDismissed: StateFlow<Boolean> = _splashDismissed.asStateFlow()
+
+    fun dismissStartupSplash() {
+        _splashDismissed.value = true
+    }
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -97,17 +119,93 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             val prefs = container.alertPreferencesRepository.getCurrent()
+            val arabic = AnnouncementFormatter.isArabic(prefs.language)
             container.alertAudioManager.ensureTtsEngine(prefs.ttsEnginePackage)
             container.alertAudioManager.refreshAvailableEngines()
+
+            val now = System.currentTimeMillis()
             val effectiveFeed = prefs.updateManifestUrl.trim()
                 .ifBlank { com.rafiqalmahatta.app.BuildConfig.DEFAULT_UPDATE_FEED_URL.trim() }
-            if (effectiveFeed.isNotBlank()) {
-                val arabic = AnnouncementFormatter.isArabic(prefs.language)
+            val shouldRunCheck = prefs.autoCheckUpdatesOnLaunch &&
+                effectiveFeed.isNotBlank() &&
+                com.rafiqalmahatta.app.update.AppUpdateParser.shouldRunAutomaticStartupCheck(
+                    lastCheckAtMillis = prefs.lastUpdateCheckAtMillis,
+                    nowMillis = now
+                )
+
+            if (!shouldRunCheck) {
+                _startupSplashState.value = com.rafiqalmahatta.app.ui.branding.StartupSplashState.Ready
+                return@launch
+            }
+
+            _startupSplashState.value = com.rafiqalmahatta.app.ui.branding.StartupSplashState.Checking
+            container.activeTripRepository.emitAccessibilityAnnouncement(
+                if (arabic) "رفيق المحطة، رفيقك في كل رحلة. جارٍ التحقق من وجود تحديثات."
+                else "Rafiq Al-Mahatta. Checking for updates."
+            )
+
+            // Bounded timeout ensures slow/offline connections never delay opening the app
+            val result = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
                 container.appUpdateManager.checkForUpdates(
                     rawFeedUrl = effectiveFeed,
                     isArabic = arabic,
                     silentOnNoUpdateOrError = true
                 )
+            }
+
+            val currentVer = com.rafiqalmahatta.app.BuildConfig.VERSION_NAME
+            val summary = when (result) {
+                is com.rafiqalmahatta.app.update.AppUpdateState.UpdateAvailable ->
+                    if (arabic) "توفر إصدار جديد (${result.release.versionName})"
+                    else "Update available (${result.release.versionName})"
+                is com.rafiqalmahatta.app.update.AppUpdateState.UpToDate ->
+                    if (arabic) "التطبيق محدّث على آخر إصدار (${result.currentVersionName})"
+                    else "App is up to date (${result.currentVersionName})"
+                else ->
+                    if (arabic) "تعذر الاتصال بمصدر التحديثات"
+                    else "Could not reach update source"
+            }
+            container.alertPreferencesRepository.update {
+                it.copy(
+                    lastUpdateCheckAtMillis = System.currentTimeMillis(),
+                    lastUpdateCheckSummary = summary
+                )
+            }
+
+            when (result) {
+                is com.rafiqalmahatta.app.update.AppUpdateState.UpdateAvailable -> {
+                    _startupSplashState.value = com.rafiqalmahatta.app.ui.branding.StartupSplashState.UpdateAvailable(
+                        currentVersionName = currentVer,
+                        newVersionName = result.release.versionName
+                    )
+                    if (prefs.updateNotificationsEnabled) {
+                        val announce = if (arabic) {
+                            "يتوفر إصدار جديد من رفيق المحطة. الإصدار الحالي $currentVer، والإصدار الجديد ${result.release.versionName}."
+                        } else {
+                            "A new version of Rafiq Al-Mahatta is available. Current version $currentVer, new version ${result.release.versionName}."
+                        }
+                        container.activeTripRepository.emitAccessibilityAnnouncement(announce)
+                    }
+                    if (prefs.autoDownloadUpdates && tripState.value !is TripState.Active) {
+                        downloadAppUpdate(result.release)
+                    }
+                }
+                is com.rafiqalmahatta.app.update.AppUpdateState.UpToDate -> {
+                    _startupSplashState.value = com.rafiqalmahatta.app.ui.branding.StartupSplashState.UpToDate(
+                        currentVersionName = result.currentVersionName
+                    )
+                    container.activeTripRepository.emitAccessibilityAnnouncement(
+                        if (arabic) "التطبيق محدّث على آخر إصدار (${result.currentVersionName})."
+                        else "App is up to date (${result.currentVersionName})."
+                    )
+                }
+                else -> {
+                    _startupSplashState.value = com.rafiqalmahatta.app.ui.branding.StartupSplashState.CheckFailed
+                    container.activeTripRepository.emitAccessibilityAnnouncement(
+                        if (arabic) "تعذر التحقق من وجود تحديثات حاليًا. يمكنك متابعة استخدام التطبيق بصورة طبيعية."
+                        else "Unable to check for updates right now. You can continue using the app normally."
+                    )
+                }
             }
         }
     }
@@ -860,8 +958,27 @@ class MainViewModel(
         }
     }
 
-    fun startTrip(context: Context, config: TripConfig) {
+    fun startTrip(context: Context, config: TripConfig): Boolean {
+        if (tripState.value is TripState.Active) {
+            val arabic = AnnouncementFormatter.isArabic(preferences.value.language)
+            val msg = if (arabic) {
+                "توجد رحلة نشطة بالفعل. يرجى إنهاء الرحلة الحالية قبل بدء رحلة جديدة."
+            } else {
+                "A trip is already active. Please end the current trip before starting a new one."
+            }
+            container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+            return false
+        }
         TripTrackingService.startTrip(context, config)
+        return true
+    }
+
+    fun pauseTrip(context: Context) {
+        TripTrackingService.pauseTrip(context)
+    }
+
+    fun resumeTrip(context: Context) {
+        TripTrackingService.resumeTrip(context)
     }
 
     fun snoozeTrip(context: Context) {
@@ -1088,6 +1205,141 @@ class MainViewModel(
         }
     }
 
+    fun addOrUpdateTripContact(
+        id: Long = 0L,
+        name: String,
+        phoneNumber: String,
+        isEnabled: Boolean = true
+    ) {
+        val cleanName = name.trim()
+        val cleanPhone = phoneNumber.trim()
+        if (cleanPhone.isBlank()) return
+        viewModelScope.launch {
+            val prefs = container.alertPreferencesRepository.getCurrent()
+            val arabic = AnnouncementFormatter.isArabic(prefs.language)
+            container.tripContactRepository.upsert(
+                com.rafiqalmahatta.app.domain.model.TripContact(
+                    id = id,
+                    name = cleanName.ifBlank { cleanPhone },
+                    phoneNumber = cleanPhone,
+                    isEnabled = isEnabled
+                )
+            )
+            // Keep legacy single-contact field synced with first enabled contact for backward compatibility
+            val enabledList = container.tripContactRepository.getEnabledOnce()
+            val primary = enabledList.firstOrNull()
+            if (primary != null) {
+                container.alertPreferencesRepository.update {
+                    it.copy(
+                        smsContactName = primary.name,
+                        smsContactPhone = primary.phoneNumber
+                    )
+                }
+            }
+            val label = cleanName.ifBlank { cleanPhone }
+            val msg = if (id == 0L) {
+                if (arabic) "تمت إضافة جهة الاتصال $label بنجاح." else "Added contact $label."
+            } else {
+                if (arabic) "تم تحديث بيانات جهة الاتصال $label." else "Updated contact $label."
+            }
+            container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+        }
+    }
+
+    fun toggleTripContactEnabled(contact: com.rafiqalmahatta.app.domain.model.TripContact, enabled: Boolean) {
+        viewModelScope.launch {
+            val prefs = container.alertPreferencesRepository.getCurrent()
+            val arabic = AnnouncementFormatter.isArabic(prefs.language)
+            container.tripContactRepository.setEnabled(contact.id, enabled)
+            val label = contact.name.ifBlank { contact.phoneNumber }
+            val msg = if (enabled) {
+                if (arabic) "تم تفعيل إرسال تحديثات الرحلة إلى $label." else "Enabled trip updates for $label."
+            } else {
+                if (arabic) "تم إيقاف إرسال تحديثات الرحلة إلى $label." else "Disabled trip updates for $label."
+            }
+            container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+        }
+    }
+
+    fun deleteTripContact(contact: com.rafiqalmahatta.app.domain.model.TripContact) {
+        viewModelScope.launch {
+            val prefs = container.alertPreferencesRepository.getCurrent()
+            val arabic = AnnouncementFormatter.isArabic(prefs.language)
+            container.tripContactRepository.delete(contact)
+            val label = contact.name.ifBlank { contact.phoneNumber }
+            val msg = if (arabic) "تم حذف جهة الاتصال $label." else "Deleted contact $label."
+            container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+        }
+    }
+
+    fun updateSmsSendOnTripStart(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(smsSendOnTripStart = enabled) }
+        }
+    }
+
+    fun updateSmsSendOnQuarterDistance(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(smsSendOnQuarterDistance = enabled) }
+        }
+    }
+
+    fun updateSmsSendOnHalfDistance(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(smsSendOnHalfDistance = enabled) }
+        }
+    }
+
+    fun updateSmsSendOnDelay(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(smsSendOnDelay = enabled) }
+        }
+    }
+
+    fun updateSmsSendOnArrival(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(smsSendOnArrival = enabled) }
+        }
+    }
+
+    fun updateTripStartSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(tripStartSoundEnabled = enabled) }
+        }
+    }
+
+    fun updateStageVoiceAnnouncementsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(stageVoiceAnnouncementsEnabled = enabled) }
+        }
+    }
+
+    fun updateEffectsVolumePercent(volume: Float) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update {
+                it.copy(effectsVolumePercent = volume.coerceIn(0.10f, 1.0f))
+            }
+        }
+    }
+
+    fun previewTripStartSoundEffect() {
+        if (_isTestingInternalChime.value || _isTestingAudio.value) return
+        viewModelScope.launch {
+            _isTestingInternalChime.value = true
+            try {
+                val prefs = container.alertPreferencesRepository.getCurrent()
+                container.alertAudioManager.previewTripStartSoundEffect(
+                    channel = prefs.audioChannel,
+                    effectsVolumePercent = prefs.effectsVolumePercent,
+                    volumeMode = prefs.volumeMode,
+                    customVolumePercent = prefs.customVolumePercent
+                )
+            } finally {
+                _isTestingInternalChime.value = false
+            }
+        }
+    }
+
     fun updateSmsIntervalMinutes(minutes: Int) {
         viewModelScope.launch {
             container.alertPreferencesRepository.update {
@@ -1137,12 +1389,14 @@ class MainViewModel(
     fun sendTestSms(): Pair<Boolean, String> {
         val prefs = preferences.value
         val arabic = AnnouncementFormatter.isArabic(prefs.language)
-        val phone = prefs.smsContactPhone.trim()
+        val firstEnabledContact = tripContacts.value.firstOrNull { it.isEnabled && it.phoneNumber.isNotBlank() }
+        val phone = (firstEnabledContact?.phoneNumber ?: prefs.smsContactPhone).trim()
+        val recipientName = (firstEnabledContact?.name ?: prefs.smsContactName).trim()
         if (phone.isBlank()) {
             return false to if (arabic) {
-                "يرجى إدخال رقم الهاتف أو اختياره من جهات الاتصال أولاً."
+                "يرجى إضافة وتفعيل جهة اتصال واحدة على الأقل أولًا."
             } else {
-                "Please enter a phone number or pick one from contacts first."
+                "Please add and enable at least one contact first."
             }
         }
         val body = com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatTripSms(
@@ -1156,7 +1410,7 @@ class MainViewModel(
         )
         return when (val result = container.autoSmsManager.sendSms(phone, body)) {
             is com.rafiqalmahatta.app.sms.SmsSendResult.Sent -> {
-                val recipient = prefs.smsContactName.ifBlank { phone }
+                val recipient = recipientName.ifBlank { phone }
                 val simAr = result.usedSimSlot?.let { if (it == 1) " عبر الشريحة الأولى" else " عبر الشريحة $it" }.orEmpty()
                 val simEn = result.usedSimSlot?.let { " via SIM $it" }.orEmpty()
                 val msg = if (arabic) {
@@ -1214,7 +1468,8 @@ class MainViewModel(
 
     fun openActiveTripSmsComposer() {
         val active = (tripState.value as? TripState.Active)?.snapshot ?: return
-        val phone = active.config.smsContactPhone.trim()
+        val firstEnabled = tripContacts.value.firstOrNull { it.isEnabled && it.phoneNumber.isNotBlank() }
+        val phone = (firstEnabled?.phoneNumber ?: active.config.smsContactPhone).trim()
         if (phone.isBlank()) return
         val prefs = preferences.value
         val body = com.rafiqalmahatta.app.sms.AutoSmsFormatter.formatTripSms(
@@ -1273,6 +1528,28 @@ class MainViewModel(
 
     val appUpdateState = container.appUpdateManager.state
 
+    fun updateAutoCheckUpdatesOnLaunch(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(autoCheckUpdatesOnLaunch = enabled) }
+        }
+    }
+
+    fun updateAutoDownloadUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(autoDownloadUpdates = enabled) }
+        }
+    }
+
+    fun updateUpdateNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.alertPreferencesRepository.update { it.copy(updateNotificationsEnabled = enabled) }
+        }
+    }
+
+    fun dismissUpdateBannerForSession(versionName: String) {
+        _dismissedUpdateVersion.value = versionName
+    }
+
     fun updateUpdateManifestUrl(url: String) {
         viewModelScope.launch {
             container.alertPreferencesRepository.update {
@@ -1290,14 +1567,41 @@ class MainViewModel(
                 container.alertPreferencesRepository.update { it.copy(updateManifestUrl = url) }
             }
             val result = container.appUpdateManager.checkForUpdates(url, isArabic = arabic)
-            val announcement = when (result) {
+            val currentVer = com.rafiqalmahatta.app.BuildConfig.VERSION_NAME
+            val summary = when (result) {
                 is com.rafiqalmahatta.app.update.AppUpdateState.UpdateAvailable ->
-                    if (arabic) "يتوفر إصدار جديد: ${result.release.versionName}."
-                    else "New update available: ${result.release.versionName}."
+                    if (arabic) "توفر إصدار جديد (${result.release.versionName})"
+                    else "Update available (${result.release.versionName})"
                 is com.rafiqalmahatta.app.update.AppUpdateState.UpToDate ->
-                    if (arabic) "تطبيقك محدث بالفعل على آخر إصدار (${result.currentVersionName})."
+                    if (arabic) "التطبيق محدّث على آخر إصدار (${result.currentVersionName})"
+                    else "Up to date (${result.currentVersionName})"
+                is com.rafiqalmahatta.app.update.AppUpdateState.Error ->
+                    if (arabic) "تعذر التحقق من التحديثات" else "Update check failed"
+                else -> ""
+            }
+            if (summary.isNotBlank()) {
+                container.alertPreferencesRepository.update {
+                    it.copy(
+                        lastUpdateCheckAtMillis = System.currentTimeMillis(),
+                        lastUpdateCheckSummary = summary
+                    )
+                }
+            }
+            val announcement = when (result) {
+                is com.rafiqalmahatta.app.update.AppUpdateState.UpdateAvailable -> {
+                    _dismissedUpdateVersion.value = null
+                    if (arabic) {
+                        "يتوفر إصدار جديد من رفيق المحطة. الإصدار الحالي $currentVer، والإصدار الجديد ${result.release.versionName}."
+                    } else {
+                        "A new version of Rafiq Al-Mahatta is available. Current version $currentVer, new version ${result.release.versionName}."
+                    }
+                }
+                is com.rafiqalmahatta.app.update.AppUpdateState.UpToDate ->
+                    if (arabic) "تطبيقك محدّث بالفعل على آخر إصدار (${result.currentVersionName})."
                     else "Your app is already up to date (${result.currentVersionName})."
-                is com.rafiqalmahatta.app.update.AppUpdateState.Error -> result.message
+                is com.rafiqalmahatta.app.update.AppUpdateState.Error ->
+                    if (arabic) "تعذر التحقق من وجود تحديثات حاليًا. يمكنك متابعة استخدام التطبيق بصورة طبيعية."
+                    else "Unable to check for updates right now. You can continue using the app normally."
                 else -> null
             }
             announcement?.let { container.activeTripRepository.emitAccessibilityAnnouncement(it) }
@@ -1308,16 +1612,30 @@ class MainViewModel(
         viewModelScope.launch {
             val prefs = container.alertPreferencesRepository.getCurrent()
             val arabic = AnnouncementFormatter.isArabic(prefs.language)
+            val startMsg = if (arabic) "بدأ تنزيل تحديث التطبيق." else "App update download started."
+            container.activeTripRepository.emitAccessibilityAnnouncement(startMsg)
+
             val result = container.appUpdateManager.downloadAndPrepareApk(release, isArabic = arabic)
             if (result is com.rafiqalmahatta.app.update.AppUpdateState.ReadyToInstall) {
-                val started = container.appUpdateManager.launchApkInstaller(result.apkFile)
-                val msg = if (started) {
-                    if (arabic) "اكتمل تحميل التحديث وتم فتح شاشة التثبيت." else "Update downloaded. Installer opened."
-                } else {
-                    if (arabic) "اكتمل التحميل. يرجى السماح للتطبيق بتثبيت التحديثات ثم اضغط تثبيت الآن."
-                    else "Download complete. Please allow install unknown apps, then tap Install Now."
+                val tripActive = tripState.value is TripState.Active
+                if (!com.rafiqalmahatta.app.update.AppUpdateParser.canInstallUpdateSafely(tripActive)) {
+                    container.appUpdateManager.markInstallDeferredForActiveTrip()
+                    val deferMsg = if (arabic) {
+                        "اكتمل تنزيل التحديث، وتم تأجيل التثبيت تلقائيًا لحماية بيانات رحلتك النشطة حتى تنتهي الرحلة."
+                    } else {
+                        "Update downloaded. Installation is deferred until your active trip finishes."
+                    }
+                    container.activeTripRepository.emitAccessibilityAnnouncement(deferMsg)
+                    return@launch
                 }
-                container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+
+                val completeMsg = if (arabic) {
+                    "اكتمل تنزيل التحديث، ويمكنك متابعة التثبيت."
+                } else {
+                    "Update download complete. You may proceed with installation."
+                }
+                container.activeTripRepository.emitAccessibilityAnnouncement(completeMsg)
+                container.appUpdateManager.launchApkInstaller(result.apkFile)
             } else if (result is com.rafiqalmahatta.app.update.AppUpdateState.Error) {
                 container.activeTripRepository.emitAccessibilityAnnouncement(result.message)
             }
@@ -1325,6 +1643,18 @@ class MainViewModel(
     }
 
     fun installPreparedApk(apkFile: java.io.File): Boolean {
+        val tripActive = tripState.value is TripState.Active
+        if (!com.rafiqalmahatta.app.update.AppUpdateParser.canInstallUpdateSafely(tripActive)) {
+            container.appUpdateManager.markInstallDeferredForActiveTrip()
+            val arabic = AnnouncementFormatter.isArabic(preferences.value.language)
+            val msg = if (arabic) {
+                "لا يمكن تثبيت التحديث أثناء وجود رحلة نشطة. يرجى إنهاء الرحلة أولًا ثم متابعة التثبيت."
+            } else {
+                "Cannot install update while a trip is active. Please finish your trip first."
+            }
+            container.activeTripRepository.emitAccessibilityAnnouncement(msg)
+            return false
+        }
         return container.appUpdateManager.launchApkInstaller(apkFile)
     }
 
@@ -1334,7 +1664,7 @@ class MainViewModel(
             val arabic = AnnouncementFormatter.isArabic(prefs.language)
             val result = container.appUpdateManager.copyLocalApkForInstall(uri, isArabic = arabic)
             if (result is com.rafiqalmahatta.app.update.AppUpdateState.ReadyToInstall) {
-                container.appUpdateManager.launchApkInstaller(result.apkFile)
+                installPreparedApk(result.apkFile)
             } else if (result is com.rafiqalmahatta.app.update.AppUpdateState.Error) {
                 container.activeTripRepository.emitAccessibilityAnnouncement(result.message)
             }

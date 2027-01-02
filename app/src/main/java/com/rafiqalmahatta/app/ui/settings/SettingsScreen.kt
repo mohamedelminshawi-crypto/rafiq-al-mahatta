@@ -159,6 +159,9 @@ fun SettingsScreen(
     preferences: AlertPreferences,
     availableTtsEngines: List<TtsEngineInfo>,
     tripHistory: List<TripHistoryEntry>,
+    tripContacts: List<com.rafiqalmahatta.app.domain.model.TripContact> = emptyList(),
+    initialSectionName: String? = null,
+    onConsumeInitialSection: () -> Unit = {},
     isTestingAudio: Boolean,
     isTestingInternalChime: Boolean,
     appUpdateState: AppUpdateState = AppUpdateState.Idle,
@@ -178,12 +181,27 @@ fun SettingsScreen(
     onUpdateFontScale: (Float) -> Unit = {},
     onUpdateAutoSmsEnabled: (Boolean) -> Unit = {},
     onUpdateSmsContact: (name: String, phone: String) -> Unit = { _, _ -> },
+    onAddOrUpdateTripContact: (id: Long, name: String, phone: String, enabled: Boolean) -> Unit = { _, _, _, _ -> },
+    onToggleTripContactEnabled: (com.rafiqalmahatta.app.domain.model.TripContact, Boolean) -> Unit = { _, _ -> },
+    onDeleteTripContact: (com.rafiqalmahatta.app.domain.model.TripContact) -> Unit = {},
+    onUpdateSmsSendOnTripStart: (Boolean) -> Unit = {},
+    onUpdateSmsSendOnQuarterDistance: (Boolean) -> Unit = {},
+    onUpdateSmsSendOnHalfDistance: (Boolean) -> Unit = {},
+    onUpdateSmsSendOnDelay: (Boolean) -> Unit = {},
+    onUpdateSmsSendOnArrival: (Boolean) -> Unit = {},
+    onUpdateTripStartSoundEnabled: (Boolean) -> Unit = {},
+    onUpdateStageVoiceAnnouncementsEnabled: (Boolean) -> Unit = {},
+    onUpdateEffectsVolumePercent: (Float) -> Unit = {},
+    onPreviewTripStartSound: () -> Unit = {},
     onUpdateSmsDistanceStepMeters: (Int) -> Unit = {},
     onUpdateSmsEtaChangeThresholdMinutes: (Int) -> Unit = {},
     onUpdateSmsOnStatusChange: (Boolean) -> Unit = {},
     onSendTestSms: () -> Pair<Boolean, String> = { false to "" },
     onUpdateTrafficDelayAlertsEnabled: (Boolean) -> Unit = {},
     onUpdateTrafficDelayThresholdMinutes: (Int) -> Unit = {},
+    onUpdateAutoCheckUpdatesOnLaunch: (Boolean) -> Unit = {},
+    onUpdateAutoDownloadUpdates: (Boolean) -> Unit = {},
+    onUpdateUpdateNotificationsEnabled: (Boolean) -> Unit = {},
     onUpdateManifestUrl: (String) -> Unit = {},
     onCheckForUpdates: (String?) -> Unit = {},
     onDownloadUpdate: (AppReleaseInfo) -> Unit = {},
@@ -212,10 +230,17 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var activeSectionName by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeSectionName by rememberSaveable { mutableStateOf<String?>(initialSectionName) }
+    androidx.compose.runtime.LaunchedEffect(initialSectionName) {
+        if (!initialSectionName.isNullOrBlank()) {
+            activeSectionName = initialSectionName
+            onConsumeInitialSection()
+        }
+    }
     val activeSection = activeSectionName?.let { runCatching { SettingsSection.valueOf(it) }.getOrNull() }
     var isIgnoringBatteryOpt by remember { mutableStateOf(checkIgnoringBatteryOptimizations(context)) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var showContactsManagerDialog by remember { mutableStateOf(false) }
 
     var pendingSmsAction by remember { mutableStateOf<String?>(null) }
 
@@ -1477,22 +1502,21 @@ fun SettingsScreen(
                         }
                     }
 
-                    // SECTION 5: مشاركة SMS وتنبيهات الزحام (AUTO-SMS & TRAFFIC ALERTS)
+                    // SECTION 5: إعدادات التنبيهات والرسائل وجهات الاتصال (ALERT SETTINGS, MULTI-CONTACT MSA SMS & TRAFFIC)
                     SettingsSection.SMS_TRAFFIC -> {
-                        var draftContactName by remember(preferences.smsContactName) { mutableStateOf(preferences.smsContactName) }
-                        var draftContactPhone by remember(preferences.smsContactPhone) { mutableStateOf(preferences.smsContactPhone) }
+                        val enabledContactsCount = tripContacts.count { it.isEnabled && it.phoneNumber.isNotBlank() }
 
                         AccessibleSectionHeader(
-                            title = localized(isArabic, "رسائل SMS التلقائية لجهة اتصال", "Automated Trip SMS Updates")
+                            title = localized(isArabic, "جهات الاتصال والرسائل التلقائية (فصحى)", "Contacts & Automatic Trip SMS")
                         )
 
                         SettingsToggleCard(
                             isArabic = isArabic,
-                            title = localized(isArabic, "تفعيل إرسال SMS بالموقع وموعد الوصول", "Enable Auto-SMS Location & ETA Sharing"),
+                            title = localized(isArabic, "تفعيل إرسال رسائل الرحلة التلقائية", "Enable Automatic Trip SMS"),
                             subtitle = localized(
                                 isArabic,
-                                "يرسل رسالة نصية تلقائياً بالموقع الحالي ورابط الخريطة والوصول التقريبي أثناء الرحلة.",
-                                "Automatically sends SMS updates with your location, map link, and ETA during trips."
+                                "يرسل رسائل نصية شخصية باللغة العربية الفصحى إلى جهات الاتصال المفعّلة فقط.",
+                                "Automatically sends personal trip SMS updates only to enabled contacts."
                             ),
                             checked = preferences.autoSmsEnabled,
                             onToggle = {
@@ -1513,9 +1537,11 @@ fun SettingsScreen(
                             }
                         )
 
+                        // Multi-Contact Management Card
                         Card(
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -1523,75 +1549,40 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(14.dp)
                             ) {
                                 Text(
-                                    text = localized(isArabic, "جهة الاتصال المستلمة للرسائل", "Trusted SMS Contact"),
+                                    text = localized(isArabic, "جهات الاتصال المستقبلة للرسائل", "Recipient Contacts"),
                                     style = MaterialTheme.typography.titleMedium
                                 )
-                                OutlinedButton(
-                                    onClick = {
-                                        val pickIntent = Intent(
-                                            Intent.ACTION_PICK,
-                                            ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+                                Text(
+                                    text = if (tripContacts.isEmpty()) {
+                                        localized(
+                                            isArabic,
+                                            "لم تتم إضافة جهات اتصال بعد. أضف شخصًا واحدًا أو أكثر وتحكم بتفعيل كل جهة اتصال على حدة.",
+                                            "No contacts added yet. Add one or more contacts and toggle each individually."
                                         )
-                                        runCatching { contactPickerLauncher.launch(pickIntent) }
-                                            .onFailure {
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar(
-                                                        localized(isArabic, "تعذّر فتح جهات الاتصال. يمكنك كتابة الرقم يدوياً.", "Could not open Contacts. You can type the number manually.")
-                                                    )
-                                                }
-                                            }
+                                    } else {
+                                        localized(
+                                            isArabic,
+                                            "جهات الاتصال المفعّلة: $enabledContactsCount من أصل ${tripContacts.size}",
+                                            "Enabled contacts: $enabledContactsCount of ${tripContacts.size}"
+                                        )
                                     },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 52.dp)
-                                ) {
-                                    Icon(imageVector = Icons.Default.Contacts, contentDescription = null)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = localized(isArabic, "اختيار رقم من جهات الاتصال", "Pick from Contacts"),
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
-
-                                OutlinedTextField(
-                                    value = draftContactName,
-                                    onValueChange = { draftContactName = it },
-                                    singleLine = true,
-                                    label = { Text(localized(isArabic, "اسم جهة الاتصال (اختياري)", "Contact Name (Optional)")) },
-                                    modifier = Modifier.fillMaxWidth()
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-
-                                OutlinedTextField(
-                                    value = draftContactPhone,
-                                    onValueChange = { draftContactPhone = it },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                    label = { Text(localized(isArabic, "رقم الهاتف (مثال: 010xxxxxxxx)", "Phone Number")) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     AccessiblePrimaryButton(
-                                        text = localized(isArabic, "حفظ الرقم", "Save Contact"),
-                                        onClick = {
-                                            onUpdateSmsContact(draftContactName, draftContactPhone)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    localized(isArabic, "تم حفظ بيانات جهة الاتصال.", "SMS contact saved.")
-                                                )
-                                            }
-                                        },
+                                        text = localized(isArabic, "إدارة جهات الاتصال", "Manage Contacts"),
+                                        icon = Icons.Default.Contacts,
+                                        onClick = { showContactsManagerDialog = true },
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = 52.dp)
                                     )
                                     OutlinedButton(
                                         onClick = {
-                                            onUpdateSmsContact(draftContactName, draftContactPhone)
                                             val granted = ContextCompat.checkSelfPermission(
                                                 context,
                                                 Manifest.permission.SEND_SMS
@@ -1611,103 +1602,152 @@ fun SettingsScreen(
                                     ) {
                                         Icon(imageVector = Icons.Default.Sms, contentDescription = null)
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(localized(isArabic, "اختبار SMS", "Test SMS"))
+                                        Text(localized(isArabic, "رسالة تجريبية", "Test SMS"))
                                     }
                                 }
                             }
                         }
 
-                        val smsDistanceOptions = listOf(
-                            0 to localized(isArabic, "فقط عند تغيّر موعد الوصول والحالة", "Arrival-time & status changes only"),
-                            500 to localized(isArabic, "كل 500 متر", "Every 500 m"),
-                            1000 to localized(isArabic, "كل 1 كيلومتر", "Every 1 km"),
-                            2000 to localized(isArabic, "كل 2 كيلومتر", "Every 2 km"),
-                            3000 to localized(isArabic, "كل 3 كيلومتر", "Every 3 km"),
-                            5000 to localized(isArabic, "كل 5 كيلومتر", "Every 5 km"),
-                            10000 to localized(isArabic, "كل 10 كيلومتر", "Every 10 km")
-                        )
-                        val selectedDistanceStepLabel = when {
-                            preferences.smsDistanceStepMeters <= 0 ->
-                                localized(isArabic, "فقط عند تغيّر موعد الوصول والحالة", "Arrival-time & status changes only")
-                            preferences.smsDistanceStepMeters < 1000 ->
-                                localized(isArabic, "كل ${preferences.smsDistanceStepMeters} متر", "Every ${preferences.smsDistanceStepMeters} m")
-                            preferences.smsDistanceStepMeters % 1000 == 0 ->
-                                localized(isArabic, "كل ${preferences.smsDistanceStepMeters / 1000} كيلومتر", "Every ${preferences.smsDistanceStepMeters / 1000} km")
-                            else -> {
-                                val km = String.format(Locale.US, "%.1f", preferences.smsDistanceStepMeters / 1000.0)
-                                localized(isArabic, "كل $km كيلومتر", "Every $km km")
-                            }
-                        }
-                        AccessibleDropdownSelector(
-                            label = localized(isArabic, "مسافة إرسال تحديث SMS تلقائياً", "Distance-Based SMS Trigger"),
-                            selectedLabel = selectedDistanceStepLabel,
-                            options = smsDistanceOptions,
-                            isSelected = { it == preferences.smsDistanceStepMeters },
-                            onSelect = { meters, _ -> onUpdateSmsDistanceStepMeters(meters) }
-                        )
-
-                        if (preferences.smsDistanceStepMeters > 0) {
-                            SettingsNumericStepper(
-                                isArabic = isArabic,
-                                title = localized(isArabic, "تخصيص مسافة إرسال SMS", "Custom SMS Distance Step"),
-                                valueText = selectedDistanceStepLabel,
-                                canDecrease = preferences.smsDistanceStepMeters > 500,
-                                canIncrease = preferences.smsDistanceStepMeters < 20_000,
-                                onDecrease = {
-                                    onUpdateSmsDistanceStepMeters((preferences.smsDistanceStepMeters - 500).coerceAtLeast(500))
-                                },
-                                onIncrease = {
-                                    onUpdateSmsDistanceStepMeters((preferences.smsDistanceStepMeters + 500).coerceAtMost(20_000))
-                                }
-                            )
-                        }
-
-                        val smsEtaShiftOptions = listOf(
-                            0 to localized(isArabic, "متوقف", "Off"),
-                            3 to localized(isArabic, "عند تغيّر الموعد بـ 3 دقائق فأكثر", "When arrival shifts by 3+ min"),
-                            5 to localized(isArabic, "عند تغيّر الموعد بـ 5 دقائق فأكثر", "When arrival shifts by 5+ min"),
-                            10 to localized(isArabic, "عند تغيّر الموعد بـ 10 دقائق فأكثر", "When arrival shifts by 10+ min"),
-                            15 to localized(isArabic, "عند تغيّر الموعد بـ 15 دقيقة فأكثر", "When arrival shifts by 15+ min")
-                        )
-                        val selectedEtaShiftLabel = when (preferences.smsEtaChangeThresholdMinutes) {
-                            0 -> localized(isArabic, "متوقف", "Off")
-                            else -> localized(
-                                isArabic,
-                                "عند تغيّر الموعد بـ ${AnnouncementFormatter.formatMinutesArabic(preferences.smsEtaChangeThresholdMinutes)} فأكثر",
-                                "When arrival shifts by ${preferences.smsEtaChangeThresholdMinutes}+ min"
-                            )
-                        }
-                        AccessibleDropdownSelector(
-                            label = localized(isArabic, "رسالة فورية عند تغيّر موعد الوصول (الساعة)", "Instant SMS on Arrival-Time Shift"),
-                            selectedLabel = selectedEtaShiftLabel,
-                            options = smsEtaShiftOptions,
-                            isSelected = { it == preferences.smsEtaChangeThresholdMinutes },
-                            onSelect = { min, _ -> onUpdateSmsEtaChangeThresholdMinutes(min) }
+                        // Per-Event Automatic SMS Controls (Section 8)
+                        AccessibleSectionHeader(
+                            title = localized(isArabic, "أحداث إرسال الرسائل التلقائية", "Automatic SMS Events")
                         )
 
                         SettingsToggleCard(
                             isArabic = isArabic,
-                            title = localized(isArabic, "إرسال SMS عند بدء الرحلة والوصول وتغيّر الحالة", "Send SMS on Start, Arrival & Status Changes"),
+                            title = localized(isArabic, "رسالة بدء الرحلة", "Trip Start Message"),
+                            subtitle = localized(isArabic, "تُرسل مرة واحدة عند بدء الرحلة بنجاح مع الموقع والوجهة والمدة.", "Sent once when the trip starts with location, destination, and ETA."),
+                            checked = preferences.smsSendOnTripStart,
+                            onToggle = { onUpdateSmsSendOnTripStart(!preferences.smsSendOnTripStart) }
+                        )
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "رسالة قطع ربع المسافة (25%)", "Quarter Distance Message (25%)"),
+                            subtitle = localized(isArabic, "تُرسل مرة واحدة عند قطع 25% من مسافة المسار الفعلية.", "Sent once when 25% of actual route distance is completed."),
+                            checked = preferences.smsSendOnQuarterDistance,
+                            onToggle = { onUpdateSmsSendOnQuarterDistance(!preferences.smsSendOnQuarterDistance) }
+                        )
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "رسالة قطع نصف المسافة (50%)", "Half Distance Message (50%)"),
+                            subtitle = localized(isArabic, "تُرسل مرة واحدة عند الوصول إلى منتصف مسافة المسار.", "Sent once when 50% of actual route distance is completed."),
+                            checked = preferences.smsSendOnHalfDistance,
+                            onToggle = { onUpdateSmsSendOnHalfDistance(!preferences.smsSendOnHalfDistance) }
+                        )
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "رسالة حدوث تأخير", "Delay Alert Message"),
+                            subtitle = localized(isArabic, "تُرسل فقط عند رصد تأخير فعلي مؤثر على موعد الوصول.", "Sent only on a genuine material delay affecting arrival."),
+                            checked = preferences.smsSendOnDelay,
+                            onToggle = { onUpdateSmsSendOnDelay(!preferences.smsSendOnDelay) }
+                        )
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "رسالة الوصول إلى المحطة", "Arrival Confirmation Message"),
+                            subtitle = localized(isArabic, "تُرسل مرة واحدة بعد التحقق الفعلي من الوصول إلى محطة الوجهة.", "Sent once after actual arrival at the destination is verified."),
+                            checked = preferences.smsSendOnArrival,
+                            onToggle = { onUpdateSmsSendOnArrival(!preferences.smsSendOnArrival) }
+                        )
+
+                        // Independent Sound Effect & Stage Voice Controls (Sections 4, 7, 8, 10)
+                        AccessibleSectionHeader(
+                            title = localized(isArabic, "المؤثرات والإعلانات الصوتية للرحلة", "Trip Sound Effects & Voice Alerts")
+                        )
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "تشغيل المؤثر الصوتي عند بدء الرحلة", "Play Start Sound Effect"),
+                            subtitle = localized(isArabic, "مؤثر صوتي هادئ قصير يسبق إعلان بدء الرحلة مباشرة.", "Short calm chime played right before the spoken trip-start announcement."),
+                            checked = preferences.tripStartSoundEnabled,
+                            onToggle = { onUpdateTripStartSoundEnabled(!preferences.tripStartSoundEnabled) }
+                        )
+
+                        if (preferences.tripStartSoundEnabled) {
+                            OutlinedButton(
+                                onClick = onPreviewTripStartSound,
+                                enabled = !isTestingInternalChime && !isTestingAudio,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.MusicNote, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(localized(isArabic, "تجربة مؤثر بدء الرحلة الآن", "Preview Trip Start Chime"))
+                            }
+                        }
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "الإعلانات الصوتية لمراحل الرحلة", "Stage Voice Announcements"),
                             subtitle = localized(
                                 isArabic,
-                                "يرسل رسالة عند بدء الرحلة، الاقتراب، التأخير، وتأكيد الوصول للمكان المحدد تلقائياً.",
-                                "Automatically sends SMS on trip start, approaching, traffic delay, and confirmed arrival at destination."
+                                "تنبيهات صوتية مستقلة عن الرسائل عند البدء، وربع المسافة، ونصف المسافة، والتأخير، والوصول.",
+                                "Independent spoken alerts for trip start, 25%, 50%, delay, approaching, and arrival."
                             ),
-                            checked = preferences.smsOnStatusChange,
-                            onToggle = { onUpdateSmsOnStatusChange(!preferences.smsOnStatusChange) }
+                            checked = preferences.stageVoiceAnnouncementsEnabled,
+                            onToggle = { onUpdateStageVoiceAnnouncementsEnabled(!preferences.stageVoiceAnnouncementsEnabled) }
+                        )
+
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val effectsPct = (preferences.effectsVolumePercent * 100).roundToInt()
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(14.dp)
+                            ) {
+                                Text(
+                                    text = localized(isArabic, "مستوى صوت المؤثرات: $effectsPct%", "Effects Volume: $effectsPct%"),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Slider(
+                                    value = preferences.effectsVolumePercent,
+                                    onValueChange = onUpdateEffectsVolumePercent,
+                                    valueRange = 0.10f..1.0f,
+                                    steps = 8,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics {
+                                            contentDescription = localized(
+                                                isArabic,
+                                                "مستوى صوت المؤثرات $effectsPct بالمئة",
+                                                "Effects volume $effectsPct percent"
+                                            )
+                                        }
+                                )
+                            }
+                        }
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "الإغلاق التلقائي لشاشة الرحلة عند الوصول", "Auto-Close Trip Screen on Arrival"),
+                            subtitle = localized(
+                                isArabic,
+                                "يحفظ ملخص الرحلة ويرسل رسالة الوصول ويوقف التتبع ثم يعود للشاشة الرئيسية تلقائيًا.",
+                                "Saves trip summary, dispatches arrival SMS, stops GPS, and returns to Home automatically."
+                            ),
+                            checked = preferences.autoStopAfterArrival,
+                            onToggle = { onUpdateAutoStopAfterArrival(!preferences.autoStopAfterArrival) }
                         )
 
                         AccessibleSectionHeader(
-                            title = localized(isArabic, "تنبيهات الزحام وحوادث وتوقف الطريق", "Traffic Congestion & Road Incident Alerts")
+                            title = localized(isArabic, "تنبيهات التأخير والزحام وحوادث الطريق", "Traffic Congestion & Delay Detection")
                         )
 
                         SettingsToggleCard(
                             isArabic = isArabic,
-                            title = localized(isArabic, "تفعيل تنبيه التأخير والزحام المروري", "Enable Traffic & Road Delay Alerts"),
+                            title = localized(isArabic, "تفعيل رصد التأخير والزحام المروري", "Enable Traffic & Delay Detection"),
                             subtitle = localized(
                                 isArabic,
-                                "يرصد التوقف المطوّل على الطريق أو زيادة الوقت المتوقع للوصول وينبهك صوتياً (ويُبلغ جهة الاتصال بـ SMS عند التفعيل).",
-                                "Detects prolonged road standstills, traffic jams, or ETA delays and speaks an alert (and notifies your SMS contact if enabled)."
+                                "يرصد التوقف المطوّل أو الزيادة المؤثرة في موعد الوصول.",
+                                "Detects prolonged standstills or material arrival-time delays."
                             ),
                             checked = preferences.trafficDelayAlertsEnabled,
                             onToggle = { onUpdateTrafficDelayAlertsEnabled(!preferences.trafficDelayAlertsEnabled) }
@@ -1735,11 +1775,31 @@ fun SettingsScreen(
                         }
                     }
 
-                    // SECTION 7: البطارية والتحديثات وحول التطبيق (BATTERY, IN-APP UPDATER, PERMISSIONS & ABOUT)
+                    // SECTION 7: البطارية والتحديثات وحول التطبيق (BATTERY, AUTO-UPDATER, PERMISSIONS & ABOUT)
                     SettingsSection.SYSTEM_ABOUT -> {
                         AccessibleSectionHeader(
                             title = localized(isArabic, "التحقق من التحديثات", "App Updates")
                         )
+
+                        val brandUpdateStatusText = when (val st = appUpdateState) {
+                            is AppUpdateState.Checking -> localized(isArabic, "جارٍ التحقق من وجود تحديثات...", "Checking for updates...")
+                            is AppUpdateState.UpToDate -> localized(isArabic, "التطبيق محدّث على آخر إصدار (${st.currentVersionName})", "Up to date (v${st.currentVersionName})")
+                            is AppUpdateState.UpdateAvailable -> localized(isArabic, "يتوفر إصدار جديد (${st.release.versionName})", "New version available (v${st.release.versionName})")
+                            is AppUpdateState.Downloading -> if (st.progressPercent >= 0) {
+                                localized(isArabic, "جارٍ تنزيل التحديث: ${st.progressPercent}%", "Downloading update: ${st.progressPercent}%")
+                            } else {
+                                localized(isArabic, "جارٍ تنزيل التحديث...", "Downloading update...")
+                            }
+                            is AppUpdateState.ReadyToInstall -> localized(isArabic, "اكتمل تنزيل التحديث وجاهز للتثبيت", "Update downloaded and ready to install")
+                            is AppUpdateState.Error -> localized(isArabic, "تعذر التحقق من التحديثات حاليًا", "Unable to check for updates right now")
+                            AppUpdateState.Idle -> localized(isArabic, "الإصدار المثبّت: ${BuildConfig.VERSION_NAME}", "Installed version: v${BuildConfig.VERSION_NAME}")
+                        }
+                        com.rafiqalmahatta.app.ui.branding.UpdateScreenBrandHeader(
+                            isArabic = isArabic,
+                            isChecking = appUpdateState is AppUpdateState.Checking || appUpdateState is AppUpdateState.Downloading,
+                            statusText = brandUpdateStatusText
+                        )
+
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1753,7 +1813,7 @@ fun SettingsScreen(
                                 Text(
                                     text = localized(
                                         isArabic,
-                                        "الإصدار المثبّت حالياً: ${BuildConfig.VERSION_NAME} (رقم البناء ${BuildConfig.VERSION_CODE})",
+                                        "الإصدار المثبّت حاليًا: ${BuildConfig.VERSION_NAME} (رقم البناء ${BuildConfig.VERSION_CODE})",
                                         "Installed version: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
                                     ),
                                     style = MaterialTheme.typography.titleMedium
@@ -1784,14 +1844,14 @@ fun SettingsScreen(
                                         ) {
                                             CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                                             Spacer(modifier = Modifier.width(10.dp))
-                                            Text(localized(isArabic, "جارٍ الاتصال بخادم التحديثات...", "Contacting update feed..."))
+                                            Text(localized(isArabic, "جارٍ التحقق من التحديثات...", "Checking for updates..."))
                                         }
                                     }
                                     is AppUpdateState.UpToDate -> {
                                         Text(
                                             text = localized(
                                                 isArabic,
-                                                "أنت تستخدم أحدث إصدار حالياً (${st.currentVersionName}).",
+                                                "أنت تستخدم أحدث إصدار حاليًا (${st.currentVersionName}).",
                                                 "You are on the latest version (v${st.currentVersionName})."
                                             ),
                                             style = MaterialTheme.typography.bodyLarge,
@@ -1799,6 +1859,8 @@ fun SettingsScreen(
                                         )
                                     }
                                     is AppUpdateState.UpdateAvailable -> {
+                                        val sizeText = com.rafiqalmahatta.app.update.AppUpdateParser
+                                            .formatFileSize(st.release.apkSizeBytes, isArabic)
                                         Card(
                                             shape = RoundedCornerShape(12.dp),
                                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -1811,8 +1873,10 @@ fun SettingsScreen(
                                                 Text(
                                                     text = localized(
                                                         isArabic,
-                                                        "يتوفر تحديث جديد: ${st.release.versionName}",
-                                                        "New Update Available: ${st.release.versionName}"
+                                                        "يتوفر تحديث جديد: ${st.release.versionName}" +
+                                                            if (sizeText != null) " ($sizeText)" else "",
+                                                        "New Update Available: v${st.release.versionName}" +
+                                                            if (sizeText != null) " ($sizeText)" else ""
                                                     ),
                                                     style = MaterialTheme.typography.titleMedium,
                                                     color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1826,7 +1890,7 @@ fun SettingsScreen(
                                                     )
                                                 }
                                                 AccessiblePrimaryButton(
-                                                    text = localized(isArabic, "تحميل وتثبيت التحديث الآن", "Download & Install Now"),
+                                                    text = localized(isArabic, "تنزيل التحديث", "Download Update"),
                                                     icon = Icons.Default.Download,
                                                     onClick = { onDownloadUpdate(st.release) },
                                                     modifier = Modifier.defaultMinSize(minHeight = 54.dp)
@@ -1837,9 +1901,9 @@ fun SettingsScreen(
                                     is AppUpdateState.Downloading -> {
                                         val mbDone = String.format(Locale.US, "%.1f", st.downloadedBytes / (1024.0 * 1024.0))
                                         val progressLabel = if (st.progressPercent >= 0) {
-                                            localized(isArabic, "جارٍ التحميل: ${st.progressPercent}% ($mbDone ميجابايت)", "Downloading: ${st.progressPercent}% ($mbDone MB)")
+                                            localized(isArabic, "جارٍ التنزيل: ${st.progressPercent}% ($mbDone ميجابايت)", "Downloading: ${st.progressPercent}% ($mbDone MB)")
                                         } else {
-                                            localized(isArabic, "جارٍ التحميل ($mbDone ميجابايت)...", "Downloading ($mbDone MB)...")
+                                            localized(isArabic, "جارٍ التنزيل ($mbDone ميجابايت)...", "Downloading ($mbDone MB)...")
                                         }
                                         Text(text = progressLabel, style = MaterialTheme.typography.bodyLarge)
                                         if (st.progressPercent >= 0) {
@@ -1853,11 +1917,19 @@ fun SettingsScreen(
                                     }
                                     is AppUpdateState.ReadyToInstall -> {
                                         Text(
-                                            text = localized(
-                                                isArabic,
-                                                "تم تجهيز التحديث (${st.release.versionName}) بنجاح.",
-                                                "Update (${st.release.versionName}) is ready to install."
-                                            ),
+                                            text = if (st.deferredForActiveTrip) {
+                                                localized(
+                                                    isArabic,
+                                                    "اكتمل تنزيل التحديث (${st.release.versionName})، وتم تأجيل التثبيت حتى انتهاء الرحلة النشطة حفاظًا على بياناتك.",
+                                                    "Update (${st.release.versionName}) downloaded. Install is deferred until your active trip finishes."
+                                                )
+                                            } else {
+                                                localized(
+                                                    isArabic,
+                                                    "اكتمل تنزيل التحديث (${st.release.versionName}) والتحقق من سلامته بنجاح.",
+                                                    "Update (${st.release.versionName}) verified and ready to install."
+                                                )
+                                            },
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -1871,8 +1943,8 @@ fun SettingsScreen(
                                                         snackbarHostState.showSnackbar(
                                                             localized(
                                                                 isArabic,
-                                                                "يرجى تفعيل خيار «السماح بتثبيت التطبيقات من هذا المصدر» ثم اضغط تثبيت الآن مرة أخرى.",
-                                                                "Please allow installing apps from this source, then tap Install Update Now again."
+                                                                "تأكد من إنهاء أي رحلة نشطة والسماح بتثبيت التحديثات من هذا المصدر ثم حاول مجددًا.",
+                                                                "Ensure no trip is active and allow installing from this source, then retry."
                                                             )
                                                         )
                                                     }
@@ -1889,6 +1961,21 @@ fun SettingsScreen(
                                         )
                                     }
                                     AppUpdateState.Idle -> Unit
+                                }
+
+                                // Last Check Log (Section 11.5)
+                                if (preferences.lastUpdateCheckAtMillis > 0L) {
+                                    val fmt = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
+                                    val whenText = fmt.format(Date(preferences.lastUpdateCheckAtMillis))
+                                    Text(
+                                        text = localized(
+                                            isArabic,
+                                            "آخر تحقق: $whenText — ${preferences.lastUpdateCheckSummary.ifBlank { "مكتمل" }}",
+                                            "Last check: $whenText — ${preferences.lastUpdateCheckSummary.ifBlank { "Completed" }}"
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
 
                                 OutlinedButton(
@@ -1910,6 +1997,31 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        // Update Preferences (Section 11.5)
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "التحقق التلقائي من التحديثات عند فتح التطبيق", "Auto-Check for Updates on Launch"),
+                            subtitle = localized(isArabic, "يتحقق في الخلفية دون إبطاء فتح التطبيق (مفعّل افتراضيًا).", "Checks quietly in the background without slowing startup (enabled by default)."),
+                            checked = preferences.autoCheckUpdatesOnLaunch,
+                            onToggle = { onUpdateAutoCheckUpdatesOnLaunch(!preferences.autoCheckUpdatesOnLaunch) }
+                        )
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "التنزيل التلقائي للتحديث عند توفره", "Auto-Download Updates"),
+                            subtitle = localized(isArabic, "ينزّل ملف التحديث ويتحقق من سلامته تلقائيًا (دون تثبيت أثناء الرحلات النشطة).", "Automatically downloads & verifies updates (never installs during an active trip)."),
+                            checked = preferences.autoDownloadUpdates,
+                            onToggle = { onUpdateAutoDownloadUpdates(!preferences.autoDownloadUpdates) }
+                        )
+
+                        SettingsToggleCard(
+                            isArabic = isArabic,
+                            title = localized(isArabic, "إشعارات توفر التحديثات", "Update Availability Notifications"),
+                            subtitle = localized(isArabic, "يعرض تنبيهًا واضحًا في الشاشة الرئيسية ويعلنه لقارئ الشاشة.", "Shows a clear banner on Home and announces it to screen readers."),
+                            checked = preferences.updateNotificationsEnabled,
+                            onToggle = { onUpdateUpdateNotificationsEnabled(!preferences.updateNotificationsEnabled) }
+                        )
 
                         AccessibleSectionHeader(
                             title = localized(isArabic, "استقرار العمل في الخلفية والبطارية", "Background Reliability & Battery")
@@ -1970,8 +2082,8 @@ fun SettingsScreen(
                                     Text(
                                         text = localized(
                                             isArabic,
-                                            "تنبيه صوتي ذكي قبل وصولك لمحطتك، تحديد «أين أنا» و«المعالم القريبة»، رسائل SMS تلقائية بالموقع والوصول، تنبيهات الزحام وحوادث الطريق، وتحديثات مباشرة من داخل التطبيق.",
-                                            "Accessible proximity voice alerts, Where Am I & Nearby Landmarks, automated SMS location/ETA sharing, traffic/incident delay alerts, and in-app updates."
+                                            "متابعة شاملة لرحلات القطار والمواصلات بواجهة متاحة بالكامل للمكفوفين، وتنبيهات صوتية ذكية، وإدارة جهات اتصال متعددة برسائل عربية فصحى تلقائية، وإغلاق تلقائي عند الوصول، وتحديث تلقائي موثوق.",
+                                            "Comprehensive accessible trip tracking with multi-contact automatic MSA SMS updates, route-progress stage alerts, arrival auto-close, and verified auto-updates."
                                         ),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1985,6 +2097,17 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showContactsManagerDialog) {
+        com.rafiqalmahatta.app.ui.contacts.ContactsManagerDialog(
+            isArabic = isArabic,
+            contacts = tripContacts,
+            onAddOrUpdateContact = onAddOrUpdateTripContact,
+            onToggleContactEnabled = onToggleTripContactEnabled,
+            onDeleteContact = onDeleteTripContact,
+            onDismiss = { showContactsManagerDialog = false }
+        )
     }
 
     if (showClearHistoryDialog) {
